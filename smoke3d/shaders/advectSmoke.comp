@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y, local_size_z = LOCAL_SIZE_Z) in;
+
+// Reads the (already swapped) current velocity and smoke, writes nextSmoke.
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+
+    float s = loadField(id.x, id.y, id.z, S_FIELD);
+    if (s == 0.0) return;
+
+    float h = gridSpacing;
+    float h2 = 0.5 * h;
+
+    float u1 = loadField(id.x, id.y, id.z, U_FIELD);
+    float u2 = loadField(id.x + 1, id.y, id.z, U_FIELD);
+    float v1 = loadField(id.x, id.y, id.z, V_FIELD);
+    float v2 = loadField(id.x, id.y + 1, id.z, V_FIELD);
+    float w1 = loadField(id.x, id.y, id.z, W_FIELD);
+    float w2 = loadField(id.x, id.y, id.z + 1, W_FIELD);
+
+    // Kept as in the original solver (0.5 weight on the far face only).
+    float u = u1 + 0.5 * u2;
+    float v = v1 + 0.5 * v2;
+    float w = w1 + 0.5 * w2;
+    float x = float(id.x) * h + h2 - simDeltaTime * u;
+    float y = float(id.y) * h + h2 - simDeltaTime * v;
+    float z = float(id.z) * h + h2 - simDeltaTime * w;
+
+    saveField(id.x, id.y, id.z, NEXT_M_FIELD, sampleField(x, y, z, M_FIELD));
+}

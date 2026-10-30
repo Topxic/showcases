@@ -1,0 +1,43 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "desktop-debug",
+      "binaryDir": "${sourceDir}/build/desktop-debug",
+      "toolchainFile": "${sourceDir}/build/conan/build/Debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "desktop-release",
+      "binaryDir": "${sourceDir}/build/desktop-release",
+      "toolchainFile": "${sourceDir}/build/conan/build/Release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "web-release",
+      "binaryDir": "${sourceDir}/build/web-release",
+      "toolchainFile": "${sourceDir}/build/conan-web/build/Release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "desktop-debug",
+      "configurePreset": "desktop-debug"
+    },
+    {
+      "name": "desktop-release",
+      "configurePreset": "desktop-release"
+    },
+    {
+      "name": "web-release",
+      "configurePreset": "web-release"
+    }
+  ]
+}

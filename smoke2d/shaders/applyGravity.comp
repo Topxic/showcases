@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y) in;
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    vec2 center = vec2(gridResolution.xy) / 2.0;
+
+    if (reset != 0u) {
+        saveField(id.x, id.y, M_FIELD, 1.0);
+        saveField(id.x, id.y, NEXT_M_FIELD, 1.0);
+        saveField(id.x, id.y, U_FIELD, 0.0);
+        saveField(id.x, id.y, V_FIELD, 0.0);
+        saveField(id.x, id.y, P_FIELD, 0.0);
+    }
+
+    // Reset pressure
+    saveField(id.x, id.y, P_FIELD, 0.0);
+
+    // Smoke source on the left edge
+    float sourceHalf = float(gridResolution.y) / 16.0;
+    if (id.x == 0 && abs(float(id.y) - center.y) < sourceHalf) {
+        float intensity = smoothstep(0.4, 0.95, abs(float(id.y) - center.y) / sourceHalf);
+        saveField(id.x, id.y, M_FIELD, intensity);
+    }
+
+    // Smoke permeability of the cell (1: smoke can pass, 0: blocked)
+    saveField(id.x, id.y, S_FIELD, 1.0);
+
+    // Center vertical box
+    vec2 dist = abs(vec2(id) - center + vec2(20, 0));
+    if (dist.x < 10.0 && dist.y < 60.0) saveField(id.x, id.y, S_FIELD, 0.0);
+
+    // End 2 vertical boxes (visible on grids larger than the 128x128 default)
+    dist = abs(vec2(id) - center + vec2(-130, -120));
+    if (dist.x < 5.0 && dist.y < 40.0) saveField(id.x, id.y, S_FIELD, 0.0);
+    dist = abs(vec2(id) - center + vec2(-130, 120));
+    if (dist.x < 5.0 && dist.y < 40.0) saveField(id.x, id.y, S_FIELD, 0.0);
+
+    // 2 small horizontal boxes
+    dist = abs(vec2(id) - center + vec2(130, -20));
+    if (dist.x < 20.0 && dist.y < 10.0) saveField(id.x, id.y, S_FIELD, 0.0);
+    dist = abs(vec2(id) - center + vec2(130, 20));
+    if (dist.x < 20.0 && dist.y < 10.0) saveField(id.x, id.y, S_FIELD, 0.0);
+
+    // Apply gravity
+    float s = loadField(id.x, id.y, S_FIELD);
+    if (s == 0.0) return;
+
+    float u = loadField(id.x, id.y, U_FIELD);
+    float v = loadField(id.x, id.y, V_FIELD);
+    u += simDeltaTime * gravity.x;
+    v += simDeltaTime * gravity.y;
+    u = clamp(u, -maxVelocity, maxVelocity);
+    v = clamp(v, -maxVelocity, maxVelocity);
+    saveField(id.x, id.y, U_FIELD, u);
+    saveField(id.x, id.y, V_FIELD, v);
+}

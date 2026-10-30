@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y, local_size_z = LOCAL_SIZE_Z) in;
+
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    vec3 center = vec3(gridResolution) / 2.0;
+
+    if (reset != 0u) {
+        saveField(id.x, id.y, id.z, M_FIELD, 1.0);
+        saveField(id.x, id.y, id.z, NEXT_M_FIELD, 1.0);
+        saveField(id.x, id.y, id.z, U_FIELD, 0.0);
+        saveField(id.x, id.y, id.z, V_FIELD, 0.0);
+        saveField(id.x, id.y, id.z, W_FIELD, 0.0);
+        saveField(id.x, id.y, id.z, P_FIELD, 0.0);
+    }
+
+    // Reset pressure
+    saveField(id.x, id.y, id.z, P_FIELD, 0.0);
+
+    // Fill smoke source
+    vec2 xyRect = abs(vec2(id.xy) - vec2(gridResolution.xy) / 2.0);
+    if (id.z == 0 && xyRect.x < 5.0 && xyRect.y < 5.0) {
+        float intensity = smoothstep(0.4, 0.8, length(xyRect) / sqrt(50.0));
+        saveField(id.x, id.y, id.z, M_FIELD, intensity);
+    }
+
+    // Smoke permeability of the voxel (1: smoke can pass, 0: blocked)
+    saveField(id.x, id.y, id.z, S_FIELD, 1.0);
+
+    // 4 splitting boxes
+    vec3 offset = vec3(1.0, 1.0, float(gridResolution.z) / 4.0);
+    vec3 size = vec3(6.0, 6.0, 2.0);
+    if (abs(float(id.z) - offset.z) < size.z
+        && abs(center.x - float(id.x)) > offset.x && abs(center.x - float(id.x)) < size.x + offset.x
+        && abs(center.y - float(id.y)) > offset.y && abs(center.y - float(id.y)) < size.y + offset.y) {
+        saveField(id.x, id.y, id.z, S_FIELD, 0.0);
+    }
+
+    // 1 box above
+    if (abs(float(id.z) - 2.0 * offset.z) < size.z
+        && abs(center.x - float(id.x)) < size.x + offset.x
+        && abs(center.y - float(id.y)) < size.y + offset.y) {
+        saveField(id.x, id.y, id.z, S_FIELD, 0.0);
+    }
+
+    // Apply gravity
+    float s = loadField(id.x, id.y, id.z, S_FIELD);
+    if (s == 0.0) return;
+
+    float u = loadField(id.x, id.y, id.z, U_FIELD);
+    float v = loadField(id.x, id.y, id.z, V_FIELD);
+    float w = loadField(id.x, id.y, id.z, W_FIELD);
+
+    u += simDeltaTime * gravity.x;
+    v += simDeltaTime * gravity.y;
+    w += simDeltaTime * gravity.z;
+    u = clamp(u, -maxVelocity, maxVelocity);
+    v = clamp(v, -maxVelocity, maxVelocity);
+    w = clamp(w, -maxVelocity, maxVelocity);
+
+    saveField(id.x, id.y, id.z, U_FIELD, u);
+    saveField(id.x, id.y, id.z, V_FIELD, v);
+    saveField(id.x, id.y, id.z, W_FIELD, w);
+}

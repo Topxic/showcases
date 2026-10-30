@@ -1,0 +1,281 @@
+// Volumetric cloud renderer: SDF-bounded ray march through two tileable 3D noise textures
+// (Worley + FBM, generated on the GPU), Beer-powder absorption and Henyey-Greenstein scattering.
+#include "CameraPanel.h"
+#include "Panels.h"
+
+#include "darling/core/Camera.h"
+#include "darling/core/Controls.h"
+#include "darling/core/PropertySystem.h"
+#include "darling/platform/App.h"
+#include "darling/rhi/Device.h"
+#include "darling/shader/ReloadablePipeline.h"
+#include "darling/ui/Gui.h"
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+
+using namespace darling;
+
+namespace {
+
+constexpr uint32_t kGroupSize = 4; // matches local_size in noiseHeader.glsl
+
+// Noise generation bindings (noiseHeader.glsl)
+enum NoiseBinding : uint32_t { kNoiseParams = 0, kRaw = 1, kStats = 2, kOutput = 3 };
+// Render bindings (cloud.glsl)
+enum RenderBinding : uint32_t { kCloudParams = 0, kFrame = 1, kWorley = 2, kFbm = 3, kSampler = 4 };
+
+struct NoiseTexture {
+    std::unique_ptr<rhi::Texture> texture;
+    std::unique_ptr<rhi::Buffer> raw;
+    glm::ivec3 resolution{0};
+};
+
+class CloudApp final : public platform::App {
+public:
+    void onInit(rhi::Device& device) override {
+        device_ = &device;
+        properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/cloudProperties.json");
+        frame_ = core::PropertySystem(std::vector<core::Property>{
+            {"cameraEye", glm::vec3(0), glm::vec3(0), {}, {}},
+            {"cameraCenter", glm::vec3(0), glm::vec3(0), {}, {}},
+            {"cameraUp", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
+            {"cameraFovDeg", 60.f, 60.f, {}, {}},
+            {"aspect", 1.f, 1.f, {}, {}},
+            {"totalTime", 0.f, 0.f, {}, {}},
+        });
+
+        const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
+        const std::string shaders = SHOWCASE_DIR "/shaders/";
+
+        using S = rhi::ShaderStage;
+        noiseLayout_ = device.createBindGroupLayout(
+            {{{kNoiseParams, rhi::BindingType::UniformBuffer, S::Compute, false},
+              {kRaw, rhi::BindingType::StorageBuffer, S::Compute, false},
+              {kStats, rhi::BindingType::StorageBuffer, S::Compute, false},
+              {kOutput, rhi::BindingType::StorageTexture, S::Compute, false, rhi::TextureDimension::D3,
+               rhi::Format::RGBA16Float}}});
+        renderLayout_ = device.createBindGroupLayout(
+            {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kFrame, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kWorley, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
+              {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
+              {kSampler, rhi::BindingType::Sampler, S::Fragment, false}}});
+
+        auto compute = [&](const char* name) {
+            return std::make_unique<shader::ReloadableComputePipeline>(
+                device, shaders + name, includes, std::vector<rhi::BindGroupLayout*>{noiseLayout_.get()});
+        };
+        worleyGen_ = compute("worleyGen.comp");
+        fbmGen_ = compute("fbmGen.comp");
+        normalize_ = compute("normalize.comp");
+
+        rhi::RenderPipelineDesc rp;
+        rp.bindGroupLayouts = {renderLayout_.get()};
+        rp.colorFormats = {rhi::Format::RGBA8Unorm};
+        rp.blendEnabled = true;
+        render_ = std::make_unique<shader::ReloadableRenderPipeline>(
+            device, shaders + "quad.vert", shaders + "quad.frag", includes, rp);
+
+        for (const auto& b : worleyGen_->blocks())
+            if (b.set == 0 && b.binding == kNoiseParams) noiseBlock_ = b;
+        for (const auto& b : render_->fragmentBlocks()) {
+            if (b.set == 0 && b.binding == kCloudParams) paramsBlock_ = b;
+            if (b.set == 0 && b.binding == kFrame) frameBlock_ = b;
+        }
+        if (!noiseBlock_.size || !paramsBlock_.size || !frameBlock_.size)
+            throw std::runtime_error("cloud uniform blocks not found");
+
+        noiseParamsBuffer_ = uniform(noiseBlock_.size, "noise params");
+        statsBuffer_ = device.createBuffer(
+            {5 * sizeof(uint32_t), rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst, "noise stats"});
+        paramsBuffer_ = uniform(paramsBlock_.size, "cloud params");
+        frameBuffer_ = uniform(frameBlock_.size, "frame");
+
+        rhi::SamplerDesc sd; // tileable noise: repeat in all directions
+        sd.addressU = sd.addressV = sd.addressW = rhi::AddressMode::Repeat;
+        sampler_ = device.createSampler(sd);
+
+        resizeViewport({1024, 576});
+        generate(worley_, /*fbm=*/false);
+        generate(fbm_, /*fbm=*/true);
+    }
+
+    void onGui() override {
+        showcase::fpsPanel(dt_);
+        ui::propertyPanel("Cloud params", properties_, {10, 170}, {310, 470});
+        cameraPanel_.show(camera_);
+        const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
+        if (size.x > 0 && size.y > 0) pendingViewport_ = size;
+    }
+
+    void onUpdate(float dt, const platform::InputState& input) override {
+        dt_ = dt;
+        time_ += dt;
+        retired_.clear(); // ImGui has finished with last frame's textures
+
+        if (input.wasPressed(platform::Key::F2)) useOrbit_ = !useOrbit_;
+        if (useOrbit_) orbit_.update(camera_, input, dt);
+        else free_.update(camera_, input, dt);
+
+        // Generators reload -> regenerate; the render shader just swaps in.
+        bool worleyChanged = worleyGen_->update();
+        bool fbmChanged = fbmGen_->update();
+        if (normalize_->update()) worleyChanged = fbmChanged = true;
+        render_->update();
+
+        if (properties_.get<bool>("reloadWorley") || worleyChanged) {
+            properties_.set<bool>("reloadWorley", false);
+            generate(worley_, false);
+        }
+        if (properties_.get<bool>("reloadFBM") || fbmChanged) {
+            properties_.set<bool>("reloadFBM", false);
+            generate(fbm_, true);
+        }
+        if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
+    }
+
+    void onRender() override {
+        // Parameters in the layouts the shaders report
+        std::vector<std::byte> params(paramsBlock_.size);
+        for (const auto& p : properties_.writeToBlock(paramsBlock_, params)) warnOnce(p);
+        device_->writeBuffer(*paramsBuffer_, 0, params);
+
+        frame_.set<glm::vec3>("cameraEye", camera_.eye());
+        frame_.set<glm::vec3>("cameraCenter", camera_.center());
+        frame_.set<glm::vec3>("cameraUp", camera_.up());
+        frame_.set<float>("cameraFovDeg", camera_.fovDegrees());
+        frame_.set<float>("aspect", float(viewport_.x) / float(viewport_.y));
+        frame_.set<float>("totalTime", time_);
+        std::vector<std::byte> frame(frameBlock_.size);
+        for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
+        device_->writeBuffer(*frameBuffer_, 0, frame);
+
+        auto encoder = device_->createCommandEncoder();
+        rhi::RenderPassDesc desc;
+        desc.colorAttachments = {{color_.get(), rhi::LoadOp::Clear, {0.088f, 0.084f, 0.084f, 1.f}}};
+        auto pass = encoder->beginRenderPass(desc);
+        pass->setPipeline(render_->pipeline());
+        pass->setBindGroup(0, *renderBindGroup_);
+        pass->draw(3);
+        pass->end();
+        device_->submit(*encoder);
+    }
+
+private:
+    std::unique_ptr<rhi::Buffer> uniform(uint64_t size, const char* label) {
+        return device_->createBuffer({rhi::alignUp(size, 16),
+                                      rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, label});
+    }
+
+    /// Fills `noise` on the GPU: raw values + min/max, then normalisation into the texture.
+    void generate(NoiseTexture& noise, bool fbm) {
+        const glm::ivec3 res = glm::max(
+            properties_.get<glm::ivec3>(fbm ? "fbmResolution" : "worleyResolution"), glm::ivec3(1));
+        if (noise.resolution != res) {
+            rhi::TextureDesc td;
+            td.dimension = rhi::TextureDimension::D3;
+            td.width = res.x, td.height = res.y, td.depth = res.z;
+            td.format = rhi::Format::RGBA16Float; // filterable and writable as storage on every backend
+            td.usage = rhi::TextureUsage::Storage | rhi::TextureUsage::Sampled;
+            td.label = fbm ? "fbm noise" : "worley noise";
+            noise.texture = device_->createTexture(td);
+            noise.raw = device_->createBuffer(
+                {uint64_t(res.x) * res.y * res.z * sizeof(float), rhi::BufferUsage::Storage, "raw noise"});
+            noise.resolution = res;
+            rebuildRenderBindGroup();
+        }
+
+        std::vector<std::byte> params(noiseBlock_.size);
+        for (const auto& p : properties_.writeToBlock(noiseBlock_, params)) warnOnce(p);
+        device_->writeBuffer(*noiseParamsBuffer_, 0, params);
+
+        const uint32_t stats[5] = {0xFFFFFFFFu, 0u, uint32_t(res.x), uint32_t(res.y), uint32_t(res.z)};
+        device_->writeBuffer(*statsBuffer_, 0, std::as_bytes(std::span(stats)));
+
+        rhi::BindGroupDesc bg;
+        bg.layout = noiseLayout_.get();
+        bg.entries = {{kNoiseParams, noiseParamsBuffer_.get(), 0, noiseBlock_.alignedSize()},
+                      {kRaw, noise.raw.get(), 0, 0},
+                      {kStats, statsBuffer_.get(), 0, 0},
+                      {kOutput, nullptr, 0, 0, noise.texture.get()}};
+        auto group = device_->createBindGroup(bg);
+
+        const uint32_t gx = (res.x + kGroupSize - 1) / kGroupSize, gy = (res.y + kGroupSize - 1) / kGroupSize,
+                       gz = (res.z + kGroupSize - 1) / kGroupSize;
+        auto encoder = device_->createCommandEncoder();
+        auto pass = encoder->beginComputePass();
+        pass->setBindGroup(0, *group);
+        pass->setPipeline(fbm ? fbmGen_->pipeline() : worleyGen_->pipeline());
+        pass->dispatch(gx, gy, gz);
+        pass->setPipeline(normalize_->pipeline());
+        pass->dispatch(gx, gy, gz);
+        pass->end();
+        device_->submit(*encoder);
+    }
+
+    void rebuildRenderBindGroup() {
+        if (!worley_.texture || !fbm_.texture) return; // both exist after the first generation
+        rhi::BindGroupDesc bg;
+        bg.layout = renderLayout_.get();
+        bg.entries = {{kCloudParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+                      {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                      {kWorley, nullptr, 0, 0, worley_.texture.get()},
+                      {kFbm, nullptr, 0, 0, fbm_.texture.get()},
+                      {kSampler, nullptr, 0, 0, nullptr, sampler_.get()}};
+        renderBindGroup_ = device_->createBindGroup(bg);
+    }
+
+    void resizeViewport(glm::uvec2 size) {
+        if (color_) retired_.push_back(std::move(color_));
+        rhi::TextureDesc td;
+        td.width = size.x;
+        td.height = size.y;
+        td.format = rhi::Format::RGBA8Unorm;
+        td.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::Sampled;
+        td.label = "scene color";
+        color_ = device_->createTexture(td);
+        viewport_ = pendingViewport_ = size;
+    }
+
+    void warnOnce(const std::string& message) {
+        if (message == lastWarning_) return;
+        lastWarning_ = message;
+        std::fprintf(stderr, "[cloud] %s\n", message.c_str());
+    }
+
+    rhi::Device* device_ = nullptr;
+    core::PropertySystem properties_, frame_;
+    shader::BlockInfo noiseBlock_, paramsBlock_, frameBlock_;
+
+    core::PerspectiveCamera camera_{{2, 2, 2}, {0, 0, 0}};
+    core::OrbitalControls orbit_{0.005f, 0.1f, {0, 0, 0}};
+    core::FreeControls free_{0.005f, 0.5f};
+    bool useOrbit_ = true;
+    showcase::CameraPanel cameraPanel_;
+
+    std::unique_ptr<rhi::BindGroupLayout> noiseLayout_, renderLayout_;
+    std::unique_ptr<shader::ReloadableComputePipeline> worleyGen_, fbmGen_, normalize_;
+    std::unique_ptr<shader::ReloadableRenderPipeline> render_;
+    std::unique_ptr<rhi::Buffer> noiseParamsBuffer_, statsBuffer_, paramsBuffer_, frameBuffer_;
+    std::unique_ptr<rhi::Sampler> sampler_;
+    NoiseTexture worley_, fbm_;
+    std::unique_ptr<rhi::BindGroup> renderBindGroup_;
+
+    std::unique_ptr<rhi::Texture> color_;
+    std::vector<std::unique_ptr<rhi::Texture>> retired_;
+    glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
+    float dt_ = 0, time_ = 0;
+    std::string lastWarning_;
+};
+
+} // namespace
+
+int main() {
+    platform::AppConfig config;
+    config.title = "cloud";
+    config.width = 1600;
+    config.height = 900;
+    return platform::run(config, std::make_unique<CloudApp>());
+}

@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "noiseHeader.glsl"
+
+// Second pass: rescales the raw values to [0, 1] with the min/max collected by the first pass.
+void main() {
+    ivec3 res = resolution();
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(id, res))) return;
+
+    float lo = fromOrderedBits(stats[0]);
+    float hi = fromOrderedBits(stats[1]);
+    float range = max(hi - lo, 1e-20);
+    imageStore(outTex, id, vec4((raw[linearIndex(id, res)] - lo) / range));
+}

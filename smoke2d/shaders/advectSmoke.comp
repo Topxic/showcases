@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y) in;
+
+// Reads the (already swapped) current velocity and smoke, writes nextSmoke.
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+
+    float h = gridSpacing;
+    float h2 = 0.5 * h;
+
+    float u1 = loadField(id.x, id.y, U_FIELD);
+    float u2 = loadField(id.x + 1, id.y, U_FIELD);
+    float v1 = loadField(id.x, id.y, V_FIELD);
+    float v2 = loadField(id.x, id.y + 1, V_FIELD);
+
+    float u = u1 + 0.5 * u2;
+    float v = v1 + 0.5 * v2;
+    float x = float(id.x) * h + h2 - simDeltaTime * u;
+    float y = float(id.y) * h + h2 - simDeltaTime * v;
+    saveField(id.x, id.y, NEXT_M_FIELD, sampleField(x, y, M_FIELD));
+}

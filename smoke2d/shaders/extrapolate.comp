@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y) in;
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+
+    if (id.y == 0) {
+        saveField(id.x, id.y, U_FIELD, loadField(id.x, id.y + 1, U_FIELD));
+    } else if (id.y == gridResolution.y - 1) {
+        saveField(id.x, id.y, U_FIELD, loadField(id.x, id.y - 1, U_FIELD));
+    } else if (id.x == 0) {
+        saveField(id.x, id.y, V_FIELD, loadField(id.x + 1, id.y, V_FIELD));
+    } else if (id.x == gridResolution.x - 1) {
+        saveField(id.x, id.y, V_FIELD, loadField(id.x - 1, id.y, V_FIELD));
+    }
+}

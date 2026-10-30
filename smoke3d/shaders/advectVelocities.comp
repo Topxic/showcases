@@ -1,0 +1,58 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y, local_size_z = LOCAL_SIZE_Z) in;
+
+// Reads the current velocity, writes nextVelocity; the host then swaps the two buffers.
+void main() {
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+
+    float h = gridSpacing;
+    float h2 = 0.5 * h;
+    float s = loadField(id.x, id.y, id.z, S_FIELD);
+
+    float u = loadField(id.x, id.y, id.z, U_FIELD);
+    float v = loadField(id.x, id.y, id.z, V_FIELD);
+    float w = loadField(id.x, id.y, id.z, W_FIELD);
+
+    // u-component
+    if (s != 0.0 && loadField(id.x - 1, id.y, id.z, S_FIELD) != 0.0 && id.y < gridResolution.y - 1
+        && id.z < gridResolution.z - 1) {
+        float x = float(id.x) * h;
+        float y = float(id.y) * h + h2;
+        float z = float(id.z) * h + h2;
+        x -= simDeltaTime * u;
+        y -= simDeltaTime * avgV(id.x, id.y, id.z);
+        z -= simDeltaTime * avgW(id.x, id.y, id.z);
+        u = sampleField(x, y, z, U_FIELD);
+    }
+
+    // v-component
+    if (s != 0.0 && loadField(id.x, id.y - 1, id.z, S_FIELD) != 0.0 && id.x < gridResolution.x - 1
+        && id.z < gridResolution.z - 1) {
+        float x = float(id.x) * h + h2;
+        float y = float(id.y) * h;
+        float z = float(id.z) * h + h2;
+        x -= simDeltaTime * avgU(id.x, id.y, id.z);
+        y -= simDeltaTime * v;
+        z -= simDeltaTime * avgW(id.x, id.y, id.z);
+        v = sampleField(x, y, z, V_FIELD);
+    }
+
+    // w-component
+    if (s != 0.0 && loadField(id.x, id.y, id.z - 1, S_FIELD) != 0.0 && id.x < gridResolution.x - 1
+        && id.y < gridResolution.y - 1) {
+        float x = float(id.x) * h + h2;
+        float y = float(id.y) * h + h2;
+        float z = float(id.z) * h;
+        x -= simDeltaTime * avgU(id.x, id.y, id.z);
+        y -= simDeltaTime * avgV(id.x, id.y, id.z);
+        z -= simDeltaTime * w;
+        w = sampleField(x, y, z, W_FIELD);
+    }
+
+    saveField(id.x, id.y, id.z, NEXT_U_FIELD, u);
+    saveField(id.x, id.y, id.z, NEXT_V_FIELD, v);
+    saveField(id.x, id.y, id.z, NEXT_W_FIELD, w);
+}

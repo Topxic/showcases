@@ -1,0 +1,30 @@
+from conan import ConanFile
+from conan.tools.cmake import CMakeToolchain, cmake_layout
+
+
+class Showcases(ConanFile):
+    name = "showcases"
+    settings = "os", "compiler", "build_type", "arch"
+    generators = "CMakeDeps"
+
+    def requirements(self):
+        # Interim: the engine is added with add_subdirectory (see CMakeLists.txt), so its
+        # dependencies are listed here. Replace with requires("darling-engine/<version>") once the
+        # engine package exports a CMake config.
+        self.requires("glm/1.0.1")
+        self.requires("nlohmann_json/3.11.3")
+        self.requires("imgui/1.92.7-docking")
+        self.requires("stb/cci.20240531")
+        if self.settings.os != "Emscripten":
+            # Desktop only: window/context, GL loader and the runtime shader compiler. The web build
+            # uses emscripten's GLFW port and WGSL produced at build time.
+            self.requires("glfw/3.4")
+            self.requires("glew/2.2.0")
+            self.requires("glslang/1.4.350.0")
+            self.requires("spirv-cross/1.4.350.0")
+
+    def layout(self):
+        cmake_layout(self)
+
+    def generate(self):
+        CMakeToolchain(self).generate()

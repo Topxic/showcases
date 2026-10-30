@@ -1,0 +1,114 @@
+[
+    {
+        "default": [
+            32,
+            32,
+            128
+        ],
+        "max": 256,
+        "min": 1,
+        "name": "gridResolution",
+        "role": "default",
+        "type": "ivec3"
+    },
+    {
+        "default": 1.5,
+        "max": 2.0,
+        "min": 0.0010000000474974513,
+        "name": "gridSpacing",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 21,
+        "max": 100,
+        "min": 0,
+        "name": "totalIterations",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": [
+            0.0,
+            0.0,
+            9.8100004196167
+        ],
+        "max": 10.0,
+        "min": -10.0,
+        "name": "gravity",
+        "role": "default",
+        "type": "vec3"
+    },
+    {
+        "default": 0.9100000262260437,
+        "max": 2.0,
+        "min": 0.10000000149011612,
+        "name": "overrelaxation",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.0020000000949949026,
+        "max": 0.009999999776482582,
+        "min": 0.0,
+        "name": "density",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "showVelocityField",
+        "role": "checkbox",
+        "type": "bool"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "showPressureField",
+        "role": "checkbox",
+        "type": "bool"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "interpolate",
+        "role": "checkbox",
+        "type": "bool"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "reset",
+        "role": "button",
+        "type": "bool"
+    },
+    {
+        "default": 0.008333333767950535,
+        "max": 0.10000000149011612,
+        "min": 0.0010000000474974513,
+        "name": "simDeltaTime",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.04699999839067459,
+        "max": 5.0,
+        "min": 0.0,
+        "name": "thickness",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 200,
+        "max": 250,
+        "min": 1,
+        "name": "ddaDepth",
+        "role": "default",
+        "type": "int"
+    }
+]

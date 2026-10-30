@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "smokeHeader.glsl"
+
+layout(local_size_x = LOCAL_SIZE_X, local_size_y = LOCAL_SIZE_Y) in;
+
+// Reads the current velocity, writes nextVelocity; the host then swaps the two buffers.
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+
+    float h = gridSpacing;
+    float h2 = 0.5 * h;
+    float s = loadField(id.x, id.y, S_FIELD);
+
+    float u = loadField(id.x, id.y, U_FIELD);
+    float v = loadField(id.x, id.y, V_FIELD);
+
+    // u-component
+    if (s != 0.0 && loadField(id.x - 1, id.y, S_FIELD) != 0.0 && id.y < gridResolution.y - 1) {
+        float x = float(id.x) * h - simDeltaTime * u;
+        float y = float(id.y) * h + h2 - simDeltaTime * avgV(id.x, id.y);
+        u = sampleField(x, y, U_FIELD);
+    }
+    // v-component
+    if (s != 0.0 && loadField(id.x, id.y - 1, S_FIELD) != 0.0 && id.x < gridResolution.x - 1) {
+        float x = float(id.x) * h + h2 - simDeltaTime * avgU(id.x, id.y);
+        float y = float(id.y) * h - simDeltaTime * v;
+        v = sampleField(x, y, V_FIELD);
+    }
+
+    saveField(id.x, id.y, NEXT_U_FIELD, u);
+    saveField(id.x, id.y, NEXT_V_FIELD, v);
+}
