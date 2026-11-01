@@ -1,34 +1,37 @@
-#define PI 3.1415926535897932384626433832795
+#define PI 3.14159
 
-float rand(vec2 x) {
-    return fract(sin(dot(x, vec2(12.9898, 78.233))) * 43758.5453);
+// PCG hash (Jarzynski & Olano, "Hash Functions for GPU Rendering")
+uint pcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
 }
 
-float randFloat(float d, float idx) {
-    float p = rand(vec2(gl_GlobalInvocationID.xy));
-    p = rand(vec2(p, float(currentFrame)));
-    p = rand(vec2(p, time));
-    p = rand(vec2(p, d));
-    p = rand(vec2(p, idx));
-    return p;
+uint hash(uint a, uint b)                   { return pcg(a ^ pcg(b)); }
+uint hash(uint a, uint b, uint c)           { return pcg(a ^ pcg(b ^ pcg(c))); }
+uint hash(uint a, uint b, uint c, uint d)   { return pcg(a ^ pcg(b ^ pcg(c ^ pcg(d)))); }
+
+// uint -> float in [0, 1)
+float toFloat(uint h) {
+    return float(h >> 8u) * (1.0 / 16777216.0); // 24 bits = exact float mantissa
 }
 
-vec2 sampleDisk() {
-    float x = randFloat(0.0, 0.0);
-    float y = randFloat(0.0, 1.0);
-    y *= 2.0 * PI;
-    return x * vec2(cos(y), sin(y));
+vec2 sampleDisk(uint seed) {
+    float r1 = toFloat(seed);
+    float r2 = toFloat(hash(uint(r1 * seed), seed));
+    r2 *= 2.0 * PI;
+    return r1 * vec2(cos(r2), sin(r2));
 }
 
-vec2 sampleStratified(vec2 idx, int n) {
-    float x = randFloat(idx.x * float(n), 0.0);
-    float y = randFloat(idx.y * float(n), 1.0);
+vec2 sampleStratified(vec2 idx, int n, uint seed) {
+    float x = toFloat(hash(uint(idx.x), seed)) * float(n);
+    float y = toFloat(hash(uint(idx.y), seed)) * float(n);
     return vec2((idx.x + x) / float(n), (idx.y + y) / float(n));
 }
 
-vec3 sampleHemisphere(vec3 n, int numHits, float d, float roughness) {
-    float r1 = randFloat(d, float(2 * numHits + 3));
-    float r2 = randFloat(r1, float(2 * numHits + 1));
+vec3 sampleHemisphere(vec3 dir, float roughness, uint seed) {
+    float r1 = toFloat(seed);
+    float r2 = toFloat(hash(uint(r1 * seed), seed));
     float theta = roughness * roughness * r2 * PI / 2.0;
     float phi = r1 * 2.0 * PI;
 
@@ -37,11 +40,11 @@ vec3 sampleHemisphere(vec3 n, int numHits, float d, float roughness) {
     float z = sin(theta) * sin(phi);
 
     vec3 tangent;
-    if (abs(n.y) < 0.999) {
+    if (abs(dir.y) < 0.999) {
         tangent = vec3(0, 1, 0);
     } else {
         tangent = vec3(1, 0, 0);
     }
-    vec3 bitangent = normalize(cross(n, tangent));
-    return normalize(x * tangent + y * n + z * bitangent);
+    vec3 bitangent = normalize(cross(dir, tangent));
+    return normalize(x * tangent + y * dir + z * bitangent);
 }

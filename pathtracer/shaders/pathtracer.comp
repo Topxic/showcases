@@ -6,9 +6,9 @@
 layout(local_size_x = 16, local_size_y = 16) in; // 256 invocations
 
 struct RayHit {
+    bool valid; // true if ray hit an object
     float d; // distance to nearest object
     vec3 p; // world position of hit
-    vec3 outDir; // Outgoing ray direction
     vec3 n; // Hit normal
     int matIdx; // Material index
 };
@@ -21,15 +21,16 @@ struct Material {
 };
 
 #define BACKGORUND_COLOR vec3(0.2, 0.2, 0.7)
+#define EPS 1.0e-3
+#define INVALID_RAYHIT RayHit(false, maximalRayMarchingDistance, vec3(0), vec3(0), -1)
 
-#define INVALID_RAYHIT RayHit(maximalRayMarchingDistance, vec3(0), vec3(0), vec3(0), -1)
+#define DIRECTIONAL_LIGHT_DIR vec3(0, -1, 0)
+#define DIRECTIONAL_LIGHT_COLOR vec3(1, 1, 1)
 
-#define RED_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(15, 0, 0))
-#define GREEN_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 15, 0))
-#define BLUE_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 0, 30))
-#define WHITE_LIGHT_MATERIAL Material(vec3(1), 0, 0, vec3(5))
+#define BLUE_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 0, 10))
+#define WHITE_LIGHT_MATERIAL Material(vec3(1), 0, 0, vec3(1))
 
-#define PLANE_MATERIAL Material(vec3(1), 1, 0, vec3(0))
+#define PLANE_MATERIAL Material(vec3(1), 1, 0, vec3(0.0))
 #define DIFFUSE_MATERIAL Material(vec3(1), 0.5, 0, vec3(0))
 #define GLOSSY_MATERIAL Material(vec3(1, 1, 0), 0, 0, vec3(0))
 #define GLASS_MATERIAL Material(vec3(1), 0, 1.5, vec3(0))
@@ -132,7 +133,7 @@ RayHit map(vec3 p) {
 }
 
 vec3 getNormal(vec3 p) {
-    const vec2 eps = vec2(epsilon, 0.0);
+    const vec2 eps = vec2(EPS, 0.0);
     return normalize(vec3(
       map(p + eps.xyy).d - map(p - eps.xyy).d,
       map(p + eps.yxy).d - map(p - eps.yxy).d,
@@ -146,7 +147,8 @@ RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection) {
         vec3 currentPos = rayOrigin + rayDirection * travelledDistance;
         RayHit hit = map(currentPos);
 
-        if (abs(hit.d) < epsilon) {
+        if (abs(hit.d) < EPS) {
+            hit.valid = true;
             hit.p = currentPos;
             hit.n = getNormal(currentPos);
             return hit;
@@ -162,80 +164,92 @@ RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection) {
     return INVALID_RAYHIT;
 }
 
-vec3 calculateColor(vec3 rayOrigin, vec3 rayDirection)
-{
-    RayHit hits[15];
-    int numHits = 0;
-    bool insideObject = false;
-
-    RayHit hit = rayMarching(rayOrigin, rayDirection);
-    const int maxBounces = min(numberOfBounces, 15); // size of the hit list
-    while (numHits < maxBounces && hit.d < epsilon) {
-
-        Material m = materials[hit.matIdx];
-        float ior = m.ior;
-        
-        // Check if ray is inside object
-        if (hit.d < 0) {
-            hit.n *= -1;
+vec3 brdf(RayHit hit, float cosTheta) {
+    Material mat = materials[hit.matIdx];
+    vec3 color = mat.color;
+    if (hit.matIdx == 3) { // plane
+        bool even = (int(floor(hit.p.x)) + int(floor(hit.p.z))) % 2 == 0;
+        if (even) {
+            color *= 0.2;
         }
-        float cosTheta = dot(-rayDirection, hit.n);
-        float f = fresnelSchlick(acos(cosTheta), 1 / ior);
-        float rnd = randFloat(hit.d, float(numHits * 5));
-
-        vec3 dir = hit.n;    
-        vec3 offsetDir = hit.n;    
-        if (hit.d < 0 || (ior > epsilon && rnd > f)) {
-            dir = normalize(refract(rayDirection, hit.n, 1 / ior));
-            offsetDir *= -1;
-        }
-        rayOrigin = hit.p + 2 * epsilon * offsetDir;
-        rayDirection = sampleHemisphere(dir, numHits, hit.d, m.roughness);
-        hit.outDir = rayDirection;
-
-        hits[numHits] = hit;
-        numHits += 1;
-        hit = rayMarching(rayOrigin, rayDirection);
     }
-    
 
-    // Sky was hit immedialty
-    if (numHits == 0) {
+    if (mat.roughness < EPS) {
+        return color / abs(cosTheta);
+    } else {
+        return color / PI;
+    }
+}
+
+float pdf(Material mat, float cosTheta) {
+    if (mat.roughness < EPS) {
+        return 1.0;
+    } else {
+        return cosTheta / PI;
+    }
+}
+
+struct BRDFSample {
+    vec3 outDir;
+    vec3 color;
+    float pdf;
+};
+
+BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed) {
+    Material mat = materials[hit.matIdx];
+    vec3 outDir = sampleHemisphere(hit.n, mat.roughness, seed);
+    float cosTheta = dot(outDir, hit.n);
+    vec3 color = brdf(hit, cosTheta);
+    float pdf = pdf(mat, cosTheta);
+    return BRDFSample(outDir, color, pdf);
+}
+
+vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
+{
+    RayHit hit = rayMarching(rayOrigin, rayDirection);
+    if (!hit.valid) {
         return BACKGORUND_COLOR;
     }
 
-    // Reverse iterate through hit list and accumulate colors
-    vec3 color = vec3(0.2);
-    for (int j = numHits - 1; j >= 0; --j) {
-        RayHit hit = hits[j];
-        Material m = materials[hit.matIdx];
-        float cosTheta = dot(hit.n, hit.outDir);
-        if (m.ior > epsilon && cosTheta < 0) {
-            cosTheta *= -1;
-        }
-        cosTheta = max(cosTheta, 0);
-        if (hit.matIdx == 3) { // plane
-            bool even = (int(floor(hit.p.x)) + int(floor(hit.p.z))) % 2 == 0;
-            if (even) {
-                m.color *= 0.2;
-            }
-        }
-        color = m.emission + cosTheta * m.color * color;
+    vec3 radiance = vec3(0.0);
+    uint numHits = 0;
+    vec3 throughput = vec3(1.0);
+
+    while (numHits < numberOfBounces && hit.valid && length(throughput) > EPS) {
+
+        numHits += 1;
+        Material mat = materials[hit.matIdx];
+        radiance += throughput * mat.emission;
+        uint seed2 = hash(seed, uint(numHits));
+
+        BRDFSample brdf = sampleBRDF(hit, -rayDirection, seed2);
+        throughput *= brdf.color * abs(dot(brdf.outDir, hit.n)) / brdf.pdf;
+
+        // Offset new position to avoid self-intersection
+        rayOrigin = hit.p + EPS * hit.n; 
+        rayDirection = brdf.outDir;
+        hit = rayMarching(rayOrigin, rayDirection);
     }
-    return color;
+
+    return radiance;
 }
 
 void main()
 {
-    if (update == 0u && calculate == 0u)
-    {
-        return;
-    }
-
     ivec2 id = ivec2(gl_GlobalInvocationID.xy);
-    if (id.x >= int(imageResolution.x) || id.y >= int(imageResolution.y)) {
+    uint seed = hash(frameCounter, uint(id.x), uint(id.y));
+    uint seed2 = hash(uint(toFloat(seed)) * seed, seed);
+    uint seed3 = hash(uint(toFloat(seed2)) * seed, seed2);
+    uint seed4 = hash(uint(toFloat(seed3)) * seed, seed3);
+    uint seed5 = hash(uint(toFloat(seed4)) * seed, seed4);
+
+    float r1 = toFloat(seed);
+    float r2 = toFloat(seed2);
+    ivec2 numTiles = ivec2(imageResolution) / ivec2(tileSize) + 1;
+    id += ivec2(vec2(r1, r2) * numTiles) * tileSize;
+    if (id.x >= imageResolution.x || id.y >= imageResolution.y) {
         return;
-    }    
+    } 
 
     vec2 tc = vec2(id) / imageResolution;
     vec2 ndc = tc * 2 - 1;
@@ -247,44 +261,39 @@ void main()
     vec3 rayOrigin = cameraPosition;
     vec3 rayDirection = cameraDirection;
 
-    if (calculate != 0u) { // Activate focal depth effect
-        // Calculate focal point
+    if (withFocalDepth != 0u) { // Activate focal depth effect
+        // accumulate focal point
         vec3 focalPoint;
         RayHit hit = rayMarching(cameraPosition, cameraDirection);
-        if (automaticFocalLength != 0u && hit.d < epsilon) {
+        if (automatic != 0u && hit.d < EPS) {
             focalPoint = hit.p;
         } else {
-            focalPoint = cameraPosition + cameraDirection * focalLength;
+            focalPoint = cameraPosition + cameraDirection * focalDepth;
         }
         
         // Shift camera position around a disk
-        vec2 rnd = sampleDisk();
+        vec2 rnd = sampleDisk(seed3);
         rnd *= aperture / imageResolution;
         rayOrigin = cameraPosition + rnd.x * cameraRight + rnd.y * cameraUp;
         rayDirection = normalize(focalPoint - rayOrigin);
     } 
 
-    if (calculate != 0u) // Activate anti aliasing
+    if (withAntiAliasing != 0u) // Activate anti aliasing
     {
-        int idx = currentFrame % 9;
+        uint idx = frameCounter % 9;
         vec2 antiAliasingIdx = vec2(idx % 3, idx / 3);
-        vec2 rand = sampleStratified(antiAliasingIdx, 3) * 2 - 1;
+        vec2 rand = sampleStratified(antiAliasingIdx, 3, seed4) * 2 - 1;
         ndc += rand / imageResolution;
     }
 
     rayDirection = normalize(rayDirection + ndc.x * cameraRight + ndc.y * cameraUp);
 
 
-    // Calculate color and average with previous frames
-    vec3 color = calculateColor(rayOrigin, rayDirection);
-
+    // accumulate color and average with previous frames
+    vec3 color = getColor(rayOrigin, rayDirection, seed5);
     int pixel = id.y * int(imageResolution.x) + id.x;
-    if (calculate != 0u) {
-        vec3 prevColor = image[pixel].xyz;
-        color += currentFrame * prevColor;
-        color /= currentFrame + 1;
-        color = clamp(color, 0, 1);
-    }
+    vec3 prevColor = image[pixel].xyz;
+    color = accumulationDecay * prevColor + (1.0 - accumulationDecay) * color;
 
     image[pixel] = vec4(color, 1);
 }

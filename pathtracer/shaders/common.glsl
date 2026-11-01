@@ -13,19 +13,23 @@
 layout(std140, set = 0, binding = 0) uniform PathTracerParams {
     int maximalRayMarchingSteps;
     float maximalRayMarchingDistance;
-    float epsilon;
     int numberOfBounces;
-    uint calculate; // progressive accumulation (depth of field, anti-aliasing) instead of preview
-    uint automaticFocalLength;
-    float focalLength;
+
+    uint withAntiAliasing;
+    float accumulationDecay;
+    int tileSize;
+
+    uint withFocalDepth;
+    uint automatic;
+    float focalDepth;
     float aperture;
 };
 
 layout(std140, set = 0, binding = 1) uniform FrameBlock {
     vec2 imageResolution;
     float time;
+    uint frameCounter;
     vec3 cameraPosition;
-    int currentFrame;
     vec3 cameraDirection;
     uint update; // camera changed or reset: redraw the preview
 };

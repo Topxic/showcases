@@ -37,7 +37,7 @@ function(add_showcase name)
             OUT ${CMAKE_CURRENT_BINARY_DIR}/${name}-web/shaders
             SRC ${app_dir}/shaders INCLUDES ${app_dir}/shaders FILES ${shader_files})
         file(GLOB config_files CONFIGURE_DEPENDS ${app_dir}/config/*)
-        set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${config_files})
+        set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${config_files} ${DARLING_ENGINE_DIR}/web/shell.html)
         target_link_options(${name} PRIVATE
             "SHELL:--preload-file ${app_dir}/config@/app/config"
             "SHELL:--shell-file ${DARLING_ENGINE_DIR}/web/shell.html")

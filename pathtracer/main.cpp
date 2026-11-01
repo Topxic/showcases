@@ -41,7 +41,7 @@ public:
             {"time", 0.f, 0.f, {}, {}},
             {"cameraPosition", glm::vec3(0), glm::vec3(0), {}, {}},
             {"cameraDirection", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
-            {"currentFrame", 0, 0, {}, {}},
+            {"frameCounter", 0, 0, {}, {}},
             {"update", false, false, {}, {}},
         });
 
@@ -61,13 +61,13 @@ public:
               {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
 
         calculate_ = std::make_unique<shader::ReloadableComputePipeline>(
-            device, shaders + "calculateScene.comp", includes,
+            device, shaders + "pathtracer.comp", includes,
             std::vector<rhi::BindGroupLayout*>{computeLayout_.get()});
         rhi::RenderPipelineDesc rp;
         rp.bindGroupLayouts = {renderLayout_.get()};
         rp.colorFormats = {rhi::Format::RGBA8Unorm};
         render_ = std::make_unique<shader::ReloadableRenderPipeline>(
-            device, shaders + "renderScene.vert", shaders + "renderScene.frag", includes, rp);
+            device, shaders + "screenquad.vert", shaders + "screenquad.frag", includes, rp);
 
         for (const auto& b : calculate_->blocks()) {
             if (b.set == 0 && b.binding == kParams) paramsBlock_ = b;
@@ -98,27 +98,29 @@ public:
             properties_.set<bool>("reset", false);
             reset();
         }
-        const bool calculate = properties_.get<bool>("calculate");
-        if (calculate && !wasCalculating_) reset(); // starting to accumulate begins from scratch
-        wasCalculating_ = calculate;
+
         if (properties_.get<bool>("savePicture")) {
             properties_.set<bool>("savePicture", false);
             savePicture();
         }
 
         // The camera is frozen while accumulating, as before
-        if (!calculate) {
-            if (input.wasPressed(platform::Key::F2)) useOrbit_ = !useOrbit_;
-            const glm::vec3 eye = camera_.eye(), center = camera_.center();
-            if (useOrbit_) orbit_.update(camera_, input, dt);
-            else free_.update(camera_, input, dt);
-            if (camera_.eye() != eye || camera_.center() != center) update_ = true;
-        }
+        if (input.wasPressed(platform::Key::F2)) 
+            useOrbit_ = !useOrbit_;
+        const glm::vec3 eye = camera_.eye(), center = camera_.center();
+        if (useOrbit_) 
+            orbit_.update(camera_, input, dt);
+        else 
+            free_.update(camera_, input, dt);
+        if (camera_.eye() != eye || camera_.center() != center) 
+            update_ = true;
 
         const bool reloaded = calculate_->update() | render_->update();
-        if (reloaded) reset();
+        if (reloaded || update_) 
+            reset();
 
-        if (pendingSize_ != size_) resizeImage(pendingSize_);
+        if (pendingSize_ != size_) 
+            resizeImage(pendingSize_);
     }
 
     void onRender() override {
@@ -130,7 +132,7 @@ public:
         frame_.set<float>("time", time_());
         frame_.set<glm::vec3>("cameraPosition", camera_.eye());
         frame_.set<glm::vec3>("cameraDirection", glm::normalize(camera_.center() - camera_.eye()));
-        frame_.set<int>("currentFrame", iteration_);
+        frame_.set<int>("frameCounter", iteration_);
         frame_.set<bool>("update", update_);
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
@@ -141,7 +143,8 @@ public:
             auto pass = encoder->beginComputePass();
             pass->setPipeline(calculate_->pipeline());
             pass->setBindGroup(0, *computeGroup_);
-            const glm::uvec2 groups = (size_ + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
+            auto tileSize = properties_.get<int>("tileSize");
+            const glm::uvec2 groups = (glm::uvec2(tileSize) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
             pass->dispatch(groups.x, groups.y);
             pass->end();
         }
