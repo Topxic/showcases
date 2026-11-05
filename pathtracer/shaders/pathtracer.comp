@@ -20,20 +20,22 @@ struct Material {
     vec3 emission;
 };
 
-#define BACKGORUND_COLOR vec3(0.2, 0.2, 0.7)
-#define EPS 1.0e-3
+#define ENV_EMITTANCE vec3(0.0)
+#define EPS 1.0e-4
 #define INVALID_RAYHIT RayHit(false, maximalRayMarchingDistance, vec3(0), vec3(0), -1)
 
 #define DIRECTIONAL_LIGHT_DIR vec3(0, -1, 0)
 #define DIRECTIONAL_LIGHT_COLOR vec3(1, 1, 1)
 
-#define BLUE_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 0, 10))
-#define WHITE_LIGHT_MATERIAL Material(vec3(1), 0, 0, vec3(1))
+#define RED_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(1, 0, 0))
+#define GREEN_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 1, 0))
+#define BLUE_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 0, 1))
+#define WHITE_LIGHT_MATERIAL Material(vec3(1), 0, 0, vec3(5))
 
 #define PLANE_MATERIAL Material(vec3(1), 1, 0, vec3(0.0))
 #define DIFFUSE_MATERIAL Material(vec3(1), 0.5, 0, vec3(0))
-#define GLOSSY_MATERIAL Material(vec3(1, 1, 0), 0, 0, vec3(0))
-#define GLASS_MATERIAL Material(vec3(1), 0, 1.5, vec3(0))
+#define GLOSSY_MATERIAL Material(vec3(1, 1, 0), 0, 0, vec3(0.0))
+#define GLASS_MATERIAL Material(vec3(1.0), 0.0, 1.5, vec3(0.0))
 
 const Material materials[8] = Material[] (
     RED_LIGHT_MATERIAL,
@@ -60,6 +62,10 @@ float cubeSDF(vec3 p, vec3 size) {
     return length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0);
 }
 
+float roundedCubeSDF(vec3 p, vec3 size, float r) {
+    return cubeSDF(p, size - r) - r;
+}
+
 float planeSDF(vec3 p, vec3 n) {
     return abs(dot(p, n));
 }
@@ -69,7 +75,7 @@ RayHit map(vec3 p) {
     float dist = maximalRayMarchingDistance;
 
     // Ground checkboard plane
-    dist = planeSDF(p, vec3(0, 1, 0));
+    dist = planeSDF(p - vec3(0, -1.2, 0), vec3(0, 1, 0));
     if (dist < hit.d) 
     {
         hit.d = dist;
@@ -77,14 +83,14 @@ RayHit map(vec3 p) {
     }
 
     dist = cubeSDF(p - vec3(0, 3, 3), vec3(1, 0.01, 1));
-    if (dist < hit.d) 
+    if (dist < hit.d)
     {
         hit.d = dist;
         hit.matIdx = 2;
     }
 
     // Central white light plane
-    dist = cubeSDF(p - vec3(0, 4, 0), vec3(1, 0.01, 1));
+    dist = cubeSDF(p - vec3(0, 10, 0), vec3(1, 0.01, 1));
     if (dist < hit.d) 
     {
         hit.d = dist;
@@ -93,37 +99,29 @@ RayHit map(vec3 p) {
 
     // Half diffuse platform
     dist = cubeSDF(p - vec3(0, 0.2, 0), vec3(3, 0.1, 3));
-    if (dist < hit.d) 
+    if (dist < hit.d)
     {
         hit.d = dist;
         hit.matIdx = 4;
     }
 
     // Glass block
-    dist = cubeSDF(p - vec3(0, 2.3, -3), vec3(1, 1, 0.1));
-    if (dist < hit.d) 
+    dist = roundedCubeSDF(p - vec3(0, 2.0, 0), vec3(1, 0.5, 1), 0.1);
+    if (dist < hit.d)
     {
         hit.d = dist;
         hit.matIdx = 6;
     }
 
-    // Specular spheres
-    dist = sphereSDF(p - vec3(0, 1.5, 2), 1);
-    if (dist < hit.d) 
-    {
-        hit.d = dist;
-        hit.matIdx = 5;
-    }
-
     // 2 Glass spheres
     dist = sphereSDF(p - vec3(3.5, 1.5, -2), 0.7);
-    if (dist < hit.d) 
+    if (dist < hit.d)
     {
         hit.d = dist;
         hit.matIdx = 5;
     }
     dist = sphereSDF(p - vec3(-3.5, 1.5, -2), 0.7);
-    if (dist < hit.d) 
+    if (dist < hit.d)
     {
         hit.d = dist;
         hit.matIdx = 5;
@@ -141,13 +139,16 @@ vec3 getNormal(vec3 p) {
     ));
 }
 
-RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection) {
+RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection, bool isInside) {
     float travelledDistance = 0;
     for (int i = 0; i < maximalRayMarchingSteps; i++) {
         vec3 currentPos = rayOrigin + rayDirection * travelledDistance;
         RayHit hit = map(currentPos);
 
-        if (abs(hit.d) < EPS) {
+        if (isInside) {
+            hit.d *= -1.0;
+        }
+        if (hit.d < EPS) {
             hit.valid = true;
             hit.p = currentPos;
             hit.n = getNormal(currentPos);
@@ -195,40 +196,59 @@ struct BRDFSample {
     float pdf;
 };
 
-BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed) {
+BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
     Material mat = materials[hit.matIdx];
-    vec3 outDir = sampleHemisphere(hit.n, mat.roughness, seed);
-    float cosTheta = dot(outDir, hit.n);
-    vec3 color = brdf(hit, cosTheta);
-    float pdf = pdf(mat, cosTheta);
-    return BRDFSample(outDir, color, pdf);
+    vec3 normal = isInside ? -hit.n : hit.n;
+
+    if (mat.ior > 0.0) {
+        float eta  = isInside ? mat.ior : 1.0 / mat.ior;
+        float cosI = dot(-inDir, normal);
+        vec3 refrDir = refract(inDir, normal, eta);
+        bool tir = dot(refrDir, refrDir) == 0.0;
+
+        float cosF = (eta > 1.0) ? -dot(refrDir, normal) : cosI;
+        float F = tir ? 1.0 : fresnelSchlick(cosF, mat.ior);
+
+        vec3 outDir;
+        if (toFloat(hash(1u, seed)) < F) {
+            outDir = reflect(inDir, normal);
+        } else {
+            outDir = refrDir;
+            isInside = !isInside;
+        }
+        return BRDFSample(outDir, mat.color, 1.0);
+    }
+
+    vec3 outDir = sampleHemisphere(normal, mat.roughness, seed);
+    float cosTheta = max(dot(outDir, normal), 0.0);
+    vec3 weight = brdf(hit, cosTheta) * cosTheta / pdf(mat, cosTheta);
+    return BRDFSample(outDir, weight, 1.0);
 }
 
 vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
 {
-    RayHit hit = rayMarching(rayOrigin, rayDirection);
-    if (!hit.valid) {
-        return BACKGORUND_COLOR;
-    }
-
-    vec3 radiance = vec3(0.0);
     uint numHits = 0;
+    bool isInside = false;
+    vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
+    BRDFSample brdf;
 
-    while (numHits < numberOfBounces && hit.valid && length(throughput) > EPS) {
+    while (numHits < numberOfBounces && length(throughput) > EPS) {
 
-        numHits += 1;
+        RayHit hit = rayMarching(rayOrigin, rayDirection, isInside);
+        if (!hit.valid) {
+            radiance += throughput * ENV_EMITTANCE;
+            break;
+        }
+
         Material mat = materials[hit.matIdx];
         radiance += throughput * mat.emission;
-        uint seed2 = hash(seed, uint(numHits));
 
-        BRDFSample brdf = sampleBRDF(hit, -rayDirection, seed2);
-        throughput *= brdf.color * abs(dot(brdf.outDir, hit.n)) / brdf.pdf;
-
-        // Offset new position to avoid self-intersection
-        rayOrigin = hit.p + EPS * hit.n; 
+        brdf = sampleBRDF(hit, rayDirection, hash(numHits, seed), isInside);
+        throughput *= brdf.color;
         rayDirection = brdf.outDir;
-        hit = rayMarching(rayOrigin, rayDirection);
+        rayOrigin = hit.p + 2.0 * EPS * (isInside ? -hit.n : hit.n);
+        numHits += 1;
     }
 
     return radiance;
@@ -245,6 +265,7 @@ void main()
 
     float r1 = toFloat(seed);
     float r2 = toFloat(seed2);
+    int tileSize = int(pow(2, tileSizeExponent));
     ivec2 numTiles = ivec2(imageResolution) / ivec2(tileSize) + 1;
     id += ivec2(vec2(r1, r2) * numTiles) * tileSize;
     if (id.x >= imageResolution.x || id.y >= imageResolution.y) {
@@ -264,7 +285,7 @@ void main()
     if (withFocalDepth != 0u) { // Activate focal depth effect
         // accumulate focal point
         vec3 focalPoint;
-        RayHit hit = rayMarching(cameraPosition, cameraDirection);
+        RayHit hit = rayMarching(cameraPosition, cameraDirection, false);
         if (automatic != 0u && hit.d < EPS) {
             focalPoint = hit.p;
         } else {
@@ -286,14 +307,16 @@ void main()
         ndc += rand / imageResolution;
     }
 
-    rayDirection = normalize(rayDirection + ndc.x * cameraRight + ndc.y * cameraUp);
-
-
     // accumulate color and average with previous frames
+    rayDirection = normalize(rayDirection + ndc.x * cameraRight + ndc.y * cameraUp);
     vec3 color = getColor(rayOrigin, rayDirection, seed5);
-    int pixel = id.y * int(imageResolution.x) + id.x;
-    vec3 prevColor = image[pixel].xyz;
-    color = accumulationDecay * prevColor + (1.0 - accumulationDecay) * color;
+    int pixelIdx = id.y * int(imageResolution.x) + id.x;
 
-    image[pixel] = vec4(color, 1);
+    vec4 pixel = image[pixelIdx];
+    if (pixel.w == 0) {
+        pixel.rgb = color;
+    } else {
+        pixel.rgb = pixel.rgb + (color - pixel.rgb) / pixel.w;
+    }
+    image[pixelIdx] = vec4(pixel.rgb, pixel.w + 1.0);
 }

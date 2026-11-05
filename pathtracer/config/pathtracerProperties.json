@@ -1,17 +1,15 @@
 [
     {"name": "maximalRayMarchingSteps", "type": "int", "default": 300, "min": 1, "max": 1000, "role": "default"},
     {"name": "maximalRayMarchingDistance", "type": "float", "default": 1000.0, "min": 1.0, "max": 10000.0, "role": "default"},
-    {"name": "numberOfBounces", "type": "int", "default": 10, "min": 1, "max": 15, "role": "default"},
+    {"name": "numberOfBounces", "type": "int", "default": 15, "min": 1, "max": 30, "role": "default"},
 
     {"name": "withAntiAliasing", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "checkbox"},
-    {"name": "accumulationDecay", "type": "float", "default": 0.9, "min": 0.0, "max": 1.0, "role": "default"},
-    {"name": "tileSize", "type": "int", "default": 512, "min": 16, "max": 1024, "role": "default"},
+    {"name": "tileSizeExponent", "type": "int", "default": 10, "min": 1, "max": 11, "role": "default"},
 
     {"name": "withFocalDepth", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
     {"name": "automatic", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
     {"name": "focalDepth", "type": "float", "default": 1.0, "min": 0.01, "max": 30.0, "role": "default"},
     {"name": "aperture", "type": "float", "default": 30.0, "min": 0.0, "max": 200.0, "role": "default"},
-    
 
     {"name": "reset", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"},
     {"name": "savePicture", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"}

@@ -143,7 +143,8 @@ public:
             auto pass = encoder->beginComputePass();
             pass->setPipeline(calculate_->pipeline());
             pass->setBindGroup(0, *computeGroup_);
-            auto tileSize = properties_.get<int>("tileSize");
+            auto tileSizeExponent = properties_.get<int>("tileSizeExponent");
+            auto tileSize = static_cast<int>(glm::pow(2.0f, tileSizeExponent));
             const glm::uvec2 groups = (glm::uvec2(tileSize) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
             pass->dispatch(groups.x, groups.y);
             pass->end();

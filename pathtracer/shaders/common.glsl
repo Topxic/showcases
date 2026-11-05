@@ -16,8 +16,7 @@ layout(std140, set = 0, binding = 0) uniform PathTracerParams {
     int numberOfBounces;
 
     uint withAntiAliasing;
-    float accumulationDecay;
-    int tileSize;
+    int tileSizeExponent;
 
     uint withFocalDepth;
     uint automatic;
