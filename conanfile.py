@@ -9,7 +9,7 @@ class Showcases(ConanFile):
 
     def requirements(self):
         # Interim: the engine is added with add_subdirectory (see CMakeLists.txt), so its
-        # dependencies are listed here. Replace with requires("darling-engine/<version>") once the
+        # dependencies are listed here. Replace with requires("plr-engine/<version>") once the
         # engine package exports a CMake config.
         self.requires("glm/1.0.1")
         self.requires("nlohmann_json/3.11.3")

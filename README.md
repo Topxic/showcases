@@ -1,6 +1,6 @@
 # showcases
 
-Demo applications built on [darling-engine](../darling-engine): `smoke3d` (reference solver),
+Demo applications built on [plr-engine](../plr-engine): `smoke3d` (reference solver),
 `smoke2d`, `cloud` and `pathtracer`.
 
 ## Build
@@ -12,7 +12,7 @@ cmake --build --preset desktop-release
 build/desktop-release/smoke3d
 ```
 
-The engine is taken from `../darling-engine` (override with `-DDARLING_ENGINE_DIR=...`).
+The engine is taken from `../plr-engine` (override with `-DPLR_ENGINE_DIR=...`).
 Shaders and presets are read from the source tree at runtime; edit a shader while an app runs and
 it is recompiled (a failed compile keeps the previous version and logs the error).
 
@@ -28,7 +28,7 @@ it is recompiled (a failed compile keeps the previous version and logs the error
 ## Web
 
 All four apps also build for the browser (WebGPU). Requirements and details are in the
-[darling-engine README](../darling-engine/README.md#web-build).
+[plr-engine README](../plr-engine/README.md#web-build).
 
 ```
 source ~/emsdk/emsdk_env.sh && export NAGA_HOME=/path/to/naga

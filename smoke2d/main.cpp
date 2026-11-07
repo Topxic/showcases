@@ -2,17 +2,17 @@
 // a full-screen quad. Same pass structure, ping-pong bind groups and dynamic-offset iterations.
 #include "Panels.h"
 
-#include "darling/core/PropertySystem.h"
-#include "darling/platform/App.h"
-#include "darling/rhi/Device.h"
-#include "darling/shader/ReloadablePipeline.h"
-#include "darling/ui/Gui.h"
+#include "plr/core/PropertySystem.h"
+#include "plr/platform/App.h"
+#include "plr/rhi/Device.h"
+#include "plr/shader/ReloadablePipeline.h"
+#include "plr/ui/Gui.h"
 
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 
-using namespace darling;
+using namespace plr;
 
 namespace {
 

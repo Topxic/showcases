@@ -1,6 +1,6 @@
 #pragma once
 
-#include "darling/ui/Gui.h"
+#include "plr/ui/Gui.h"
 
 #include <imgui.h>
 
@@ -17,7 +17,7 @@ inline void fpsPanel(float dt) {
     history[index] = fps;
     index = (index + 1) % history.size();
 
-    darling::ui::placeNextWindow({10, 10}, {310, 150});
+    plr::ui::placeNextWindow({10, 10}, {310, 150});
     ImGui::Begin("Performance");
     ImGui::Text("FPS: %.1f", fps);
     ImGui::PlotLines("FPS Graph", history.data(), static_cast<int>(history.size()),

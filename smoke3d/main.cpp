@@ -3,13 +3,13 @@
 #include "CameraPanel.h"
 #include "Panels.h"
 
-#include "darling/core/Camera.h"
-#include "darling/core/Controls.h"
-#include "darling/core/PropertySystem.h"
-#include "darling/platform/App.h"
-#include "darling/rhi/Device.h"
-#include "darling/shader/ReloadablePipeline.h"
-#include "darling/ui/Gui.h"
+#include "plr/core/Camera.h"
+#include "plr/core/Controls.h"
+#include "plr/core/PropertySystem.h"
+#include "plr/platform/App.h"
+#include "plr/rhi/Device.h"
+#include "plr/shader/ReloadablePipeline.h"
+#include "plr/ui/Gui.h"
 
 #include <glm/gtc/type_ptr.hpp>
 
@@ -17,7 +17,7 @@
 #include <filesystem>
 #include <cstring>
 
-using namespace darling;
+using namespace plr;
 
 namespace {
 

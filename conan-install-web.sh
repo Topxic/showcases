@@ -3,7 +3,7 @@
 set -e
 : "${EMSDK:?source emsdk_env.sh first}"
 export CMAKE_POLICY_VERSION_MINIMUM=3.5 # CMake 4 rejects some older recipes
-conan install . -of build/conan-web -pr:h ../darling-engine/profiles/emscripten -pr:b default \
+conan install . -of build/conan-web -pr:h ../plr-engine/profiles/emscripten -pr:b default \
     -s build_type=Release --build=missing
 # Conan adds its generated preset to CMakeUserPresets.json; its name clashes with the desktop one.
 python3 - <<'PY'

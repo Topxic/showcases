@@ -7,15 +7,15 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # The engine is consumed from a sibling checkout until it is published as a Conan package
-# (plan §4: `conan editable add ../darling-engine` for local development).
-set(DARLING_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../darling-engine" CACHE PATH "darling-engine checkout")
-set(DARLING_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(DARLING_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-add_subdirectory(${DARLING_ENGINE_DIR} darling-engine)
+# (add_subdirectory keeps both trees in one build, so edits to either are picked up immediately).
+set(PLR_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plr-engine" CACHE PATH "plr-engine checkout")
+set(PLR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PLR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(${PLR_ENGINE_DIR} plr-engine)
 
 add_library(showcase_common INTERFACE)
 target_include_directories(showcase_common INTERFACE common)
-target_link_libraries(showcase_common INTERFACE darling::darling)
+target_link_libraries(showcase_common INTERFACE plr::plr)
 if(MSVC)
     target_compile_options(showcase_common INTERFACE /W4)
 else()
@@ -33,14 +33,14 @@ function(add_showcase name)
         set(app_dir ${CMAKE_CURRENT_SOURCE_DIR}/${name})
         file(GLOB shader_files RELATIVE ${app_dir}/shaders CONFIGURE_DEPENDS
              ${app_dir}/shaders/*.vert ${app_dir}/shaders/*.frag ${app_dir}/shaders/*.comp)
-        darling_add_web_shaders(${name} MOUNT /app/shaders
+        plr_add_web_shaders(${name} MOUNT /app/shaders
             OUT ${CMAKE_CURRENT_BINARY_DIR}/${name}-web/shaders
             SRC ${app_dir}/shaders INCLUDES ${app_dir}/shaders FILES ${shader_files})
         file(GLOB config_files CONFIGURE_DEPENDS ${app_dir}/config/*)
-        set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${config_files} ${DARLING_ENGINE_DIR}/web/shell.html)
+        set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${config_files} ${PLR_ENGINE_DIR}/web/shell.html)
         target_link_options(${name} PRIVATE
             "SHELL:--preload-file ${app_dir}/config@/app/config"
-            "SHELL:--shell-file ${DARLING_ENGINE_DIR}/web/shell.html")
+            "SHELL:--shell-file ${PLR_ENGINE_DIR}/web/shell.html")
         target_compile_definitions(${name} PRIVATE SHOWCASE_DIR="/app")
         set_target_properties(${name} PROPERTIES SUFFIX ".html")
     else()
