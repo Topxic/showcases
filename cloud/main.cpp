@@ -11,6 +11,10 @@
 #include "plr/shader/ReloadablePipeline.h"
 #include "plr/ui/Gui.h"
 
+#include <imgui.h>
+
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -24,7 +28,16 @@ constexpr uint32_t kGroupSize = 4; // matches local_size in noiseHeader.glsl
 // Noise generation bindings (noiseHeader.glsl)
 enum NoiseBinding : uint32_t { kNoiseParams = 0, kRaw = 1, kStats = 2, kOutput = 3 };
 // Render bindings (cloud.glsl)
-enum RenderBinding : uint32_t { kCloudParams = 0, kFrame = 1, kWorley = 2, kFbm = 3, kSampler = 4 };
+enum RenderBinding : uint32_t { kCloudParams = 0, kFrame = 1, kWorley = 2, kFbm = 3, kSampler = 4, kPreview = 5 };
+
+constexpr uint32_t kPreviewSize = 256;
+constexpr int kPreviewCount = 3; // worley, fbm, combined
+constexpr const char* kPreviewNames[kPreviewCount] = {"Worley", "FBM", "Combined (Worley + FBM)"};
+
+struct PreviewBlockData { // std140 PreviewBlock in noisePreview.frag
+    int32_t mode;
+    float tiles, slice, pad;
+};
 
 struct NoiseTexture {
     std::unique_ptr<rhi::Texture> texture;
@@ -63,6 +76,14 @@ public:
               {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kSampler, rhi::BindingType::Sampler, S::Fragment, false}}});
 
+        previewLayout_ = device.createBindGroupLayout(
+            {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kFrame, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kWorley, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
+              {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
+              {kSampler, rhi::BindingType::Sampler, S::Fragment, false},
+              {kPreview, rhi::BindingType::UniformBuffer, S::Fragment, false}}});
+
         auto compute = [&](const char* name) {
             return std::make_unique<shader::ReloadableComputePipeline>(
                 device, shaders + name, includes, std::vector<rhi::BindGroupLayout*>{noiseLayout_.get()});
@@ -77,6 +98,21 @@ public:
         rp.blendEnabled = true;
         render_ = std::make_unique<shader::ReloadableRenderPipeline>(
             device, shaders + "quad.vert", shaders + "quad.frag", includes, rp);
+
+        rhi::RenderPipelineDesc pp;
+        pp.bindGroupLayouts = {previewLayout_.get()};
+        pp.colorFormats = {rhi::Format::RGBA8Unorm};
+        preview_ = std::make_unique<shader::ReloadableRenderPipeline>(
+            device, shaders + "quad.vert", shaders + "noisePreview.frag", includes, pp);
+        for (int i = 0; i < kPreviewCount; ++i) {
+            previewBuffers_[i] = uniform(sizeof(PreviewBlockData), "noise preview");
+            rhi::TextureDesc td;
+            td.width = td.height = kPreviewSize;
+            td.format = rhi::Format::RGBA8Unorm;
+            td.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::Sampled;
+            td.label = kPreviewNames[i];
+            previewTargets_[i] = device.createTexture(td);
+        }
 
         for (const auto& b : worleyGen_->blocks())
             if (b.set == 0 && b.binding == kNoiseParams) noiseBlock_ = b;
@@ -106,6 +142,7 @@ public:
         showcase::fpsPanel(dt_);
         ui::propertyPanel("Cloud params", properties_, {10, 170}, {310, 470});
         cameraPanel_.show(camera_);
+        noisePreviewPanel();
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
     }
@@ -124,6 +161,7 @@ public:
         bool fbmChanged = fbmGen_->update();
         if (normalize_->update()) worleyChanged = fbmChanged = true;
         render_->update();
+        preview_->update();
 
         if (properties_.get<bool>("reloadWorley") || worleyChanged) {
             properties_.set<bool>("reloadWorley", false);
@@ -161,9 +199,64 @@ public:
         pass->draw(3);
         pass->end();
         device_->submit(*encoder);
+        renderPreviews();
     }
 
 private:
+    void noisePreviewPanel() {
+        ui::placeNextWindow({10, 650}, {830, 330});
+        if (ImGui::Begin("Noise preview")) {
+            ImGui::SliderFloat("Tiles", &previewTiles_, 1.f, 4.f, "%.1f");
+            ImGui::SameLine();
+            ImGui::SliderFloat("Slice z", &previewSlice_, -0.5f, 0.5f);
+            const float side = std::max(64.f, (ImGui::GetContentRegionAvail().x -
+                                               2 * ImGui::GetStyle().ItemSpacing.x) / kPreviewCount);
+#ifdef __EMSCRIPTEN__
+            const ImVec2 uv0(0, 0), uv1(1, 1);
+#else
+            const ImVec2 uv0(0, 1), uv1(1, 0);
+#endif
+            for (int i = 0; i < kPreviewCount; ++i) {
+                if (i) ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::TextUnformatted(kPreviewNames[i]);
+                ImGui::Image(ImTextureRef(static_cast<ImTextureID>(previewTargets_[i]->nativeHandle())),
+                             ImVec2(side, side), uv0, uv1);
+                ImGui::EndGroup();
+            }
+        }
+        ImGui::End();
+    }
+
+    void renderPreviews() {
+        if (!previewGroups_[0]) {
+            for (int i = 0; i < kPreviewCount; ++i) {
+                rhi::BindGroupDesc bg;
+                bg.layout = previewLayout_.get();
+                bg.entries = {{kCloudParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+                              {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                              {kWorley, nullptr, 0, 0, worley_.texture.get()},
+                              {kFbm, nullptr, 0, 0, fbm_.texture.get()},
+                              {kSampler, nullptr, 0, 0, nullptr, sampler_.get()},
+                              {kPreview, previewBuffers_[i].get(), 0, rhi::alignUp(sizeof(PreviewBlockData), 16)}};
+                previewGroups_[i] = device_->createBindGroup(bg);
+            }
+        }
+        auto encoder = device_->createCommandEncoder();
+        for (int i = 0; i < kPreviewCount; ++i) {
+            const PreviewBlockData data{i, previewTiles_, previewSlice_, 0.f};
+            device_->writeBuffer(*previewBuffers_[i], 0, std::as_bytes(std::span(&data, 1)));
+            rhi::RenderPassDesc desc;
+            desc.colorAttachments = {{previewTargets_[i].get(), rhi::LoadOp::Clear, {0, 0, 0, 1}}};
+            auto pass = encoder->beginRenderPass(desc);
+            pass->setPipeline(preview_->pipeline());
+            pass->setBindGroup(0, *previewGroups_[i]);
+            pass->draw(3);
+            pass->end();
+        }
+        device_->submit(*encoder);
+    }
+
     std::unique_ptr<rhi::Buffer> uniform(uint64_t size, const char* label) {
         return device_->createBuffer({rhi::alignUp(size, 16),
                                       rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, label});
@@ -225,6 +318,7 @@ private:
                       {kFbm, nullptr, 0, 0, fbm_.texture.get()},
                       {kSampler, nullptr, 0, 0, nullptr, sampler_.get()}};
         renderBindGroup_ = device_->createBindGroup(bg);
+        for (auto& g : previewGroups_) g.reset(); // reference the old textures; rebuilt lazily
     }
 
     void resizeViewport(glm::uvec2 size) {
@@ -262,6 +356,13 @@ private:
     std::unique_ptr<rhi::Sampler> sampler_;
     NoiseTexture worley_, fbm_;
     std::unique_ptr<rhi::BindGroup> renderBindGroup_;
+
+    std::unique_ptr<rhi::BindGroupLayout> previewLayout_;
+    std::unique_ptr<shader::ReloadableRenderPipeline> preview_;
+    std::array<std::unique_ptr<rhi::Buffer>, kPreviewCount> previewBuffers_;
+    std::array<std::unique_ptr<rhi::Texture>, kPreviewCount> previewTargets_;
+    std::array<std::unique_ptr<rhi::BindGroup>, kPreviewCount> previewGroups_;
+    float previewTiles_ = 2.f, previewSlice_ = 0.f;
 
     std::unique_ptr<rhi::Texture> color_;
     std::vector<std::unique_ptr<rhi::Texture>> retired_;

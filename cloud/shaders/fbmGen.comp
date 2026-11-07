@@ -44,12 +44,16 @@ void main() {
     ivec3 id = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(id, res))) return;
 
-    vec3 position = vec3(id) / scale;
+    // The base lattice must have a whole number of cells across the texture, otherwise the
+    // wrap period (an int) disagrees with the sampled domain and the seam shows.
+    ivec3 octavePeriod = max(ivec3(1), ivec3(round(vec3(res) / scale)));
+    vec3 position = vec3(id) * vec3(octavePeriod) / vec3(res);
     float amp = amplitude;
     float value = 0.0;
-    ivec3 octavePeriod = max(ivec3(1), ivec3(vec3(res) / scale));
 
     for (int i = 0; i < octaveCount; ++i) {
+        // Octaves finer than 2 texels per cell cannot be represented and only alias.
+        if (any(greaterThan(octavePeriod * 2, res))) break;
         uint octaveSeed = hashUint(uint(i), uint(seed));
         value += noisePerlin(position, octavePeriod, octaveSeed) * amp;
         amp *= persistence;

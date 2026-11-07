@@ -96,7 +96,7 @@
         "type": "int"
     },
     {
-        "default": 64.0,
+        "default": 16.0,
         "max": 100.0,
         "min": 0.009999999776482582,
         "name": "scale",
