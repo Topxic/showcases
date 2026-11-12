@@ -1,17 +1,16 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+
 #include "cloud.glsl"
 #include "camera.glsl"
+#include "random.glsl"
 
-#define RAYMARCHING_MIN_DIST 5e-4
-#define RAYMARCHING_MAX_DIST 1e+4
-#define RAYMARCHING_MAX_STEPS 64
+#define RAYMARCHING_MIN_DIST 1e-3
+#define RAYMARCHING_MAX_DIST 5e+1
+#define RAYMARCHING_MAX_STEPS 2048
 
 #define VOLUME_EARLY_EXIT_ALPHA 1e-3
-#define VOLUME_MAX_STEPS 16
-#define VOLUME_STEP_SIZE 1e-2
-#define VOLUME_MAX_LIGHT_STEPS 16
-#define VOLUME_LIGHT_STEP_SIZE 1e-2
+#define VOLUME_STEP_SIZE 0.03
 
 #define RR_MIN_SAMPLES 16
 #define RR_PROBABILITY 0.05
@@ -28,29 +27,110 @@ vec3 toneMapper(vec3 color) {
     return mapped;
 }
 
-bool russianRoulette(int idx, vec2 seed) {
-    return !(idx < RR_MIN_SAMPLES || rnd(seed) < RR_PROBABILITY);
+bool russianRoulette(uint idx, uint seed) {
+    return !(idx < RR_MIN_SAMPLES || toFloat(seed) < RR_PROBABILITY);
 }
 
 float map(vec3 p) {
-    float box = sdBox(p, vec3(1.0));
-    float sphere = sdSphere(p, 1.0);
-    return mix(sphere, box, 0.5 + 0.5 * sin(totalTime));
+    const vec3 spacing = vec3(5.0, 5.0, 0.0);
+    vec3 q = p - spacing * round(p / spacing);
+
+    float box = sdBox(q, vec3(1.0));
+    float sphere = sdSphere(q, 1.0);
+    return mix(sphere, box, 0.5 + 0.5 * sin(0.02 * frameCounter));
 }
 
-float getOpacity(vec3 p, int i) {
+float remap(float v, float lo0, float hi0, float lo1, float hi1) {
+    return lo1 + (v - lo0) * (hi1 - lo1) / (hi0 - lo0);
+}
+
+float getOpacity(vec3 p, float dist, float fadeout, bool isLightSample) {
     float density;
     if (showWorley != 0u) {
-        density = sampleWorley(p, totalTime);
+        density = sampleWorley(p, frameCounter);
     } else if (showFBM != 0u) {
-        density = sampleFBM(p, totalTime);
+        density = sampleFBM(p, frameCounter);
     } else {
-        density = sampleDensity(p, totalTime);
+        float worley = sampleWorley(p, frameCounter);
+        float fbm = sampleFBM(p, frameCounter);
+        float acc = 0.5 * (worley + fbm);
+        density = acc;
     }
-    return 1.0 - beersPowder((i + 1) * VOLUME_STEP_SIZE * density);
+    density = max(remap(density, 1.0 - fadeout, 1.0, 0.0, 1.0), 0.0);
+
+    if (isLightSample) {
+        return 1.0 - beersPowder(dist * density);
+    } else {
+        return beersLaw(dist * density);
+    }
+}
+
+vec3 background(vec3 dir) {
+    const vec3 c1 = vec3(7, 42, 200) / 255.0;
+    const vec3 c2 = vec3(30, 150, 252) / 255.0;
+    const vec3 c3 = vec3(162, 214, 249) / 255.0;
+    const float horizon = 0.1;
+
+    float pitch = atan(dir.z, length(dir.xy));
+    if (pitch > horizon) {
+        return mix(c1, c2, smoothstep(1.0, horizon, pitch));
+    } else {
+        return mix(c3, c2, smoothstep(0.0, horizon, pitch));
+    }
 }
 
 void main() {
+    uint seed = hash(uint(gl_FragCoord.x), uint(gl_FragCoord.y), uint(frameCounter));
+    vec3 rayDir = spawnRay(tc);
+    float t = 0.0;
+    float transmittance = 1.0;
+    vec3 color = vec3(0.0);
+    bool isInsideCloud = false;
+
+    for (uint i = 0; i < RAYMARCHING_MAX_STEPS; ++i) {
+
+        vec3 rayPos = cameraEye + rayDir * t;
+        float dist = map(rayPos);
+
+        if (dist > 0.0) {
+            isInsideCloud = false;
+        }
+
+        // Ray is leaving scene -> add background contribution
+        if (t > RAYMARCHING_MAX_DIST || transmittance < VOLUME_EARLY_EXIT_ALPHA) {
+            color += transmittance * background(rayDir);
+            break;
+        }
+
+        // Ray is right in front of cloud volume
+        if (!isInsideCloud && dist < RAYMARCHING_MIN_DIST) {
+            // Step into the cloud volume
+            rayPos += 0.5 * VOLUME_STEP_SIZE * rayDir;
+            t += 0.5 * VOLUME_STEP_SIZE;
+            isInsideCloud = true;
+        }
+
+        if (isInsideCloud) {
+            // Offset border by noise
+            float edgeNoise = sampleWorley(rayPos * 2.0, frameCounter);
+            float d = -dist + dist * (edgeNoise - 0.5);
+            float fadeout = smoothstep(0.0, border, d);
+
+            // Randomly jitter stepsize to prevent banding
+            float stepSize = VOLUME_STEP_SIZE * (0.75 + 0.5 * toFloat(hash(seed, i)));
+            transmittance *= getOpacity(rayPos, stepSize, fadeout, false);
+            t += stepSize;
+        } else {
+            t += dist;
+        }
+    }
+
+    fragColor = vec4(color, 1);
+}
+
+/*
+void main() {
+    uint seed = hash(uint(gl_FragCoord.x), uint(gl_FragCoord.y), uint(frameCounter));
     vec3 rayDir = spawnRay(tc);
     float t = 0.0;
     bool hit = false;
@@ -89,28 +169,32 @@ void main() {
 
     // Sample through volume with constant step size 
     // until max iteration exceeded or end of volume reached
-    for (int i = 0; i < VOLUME_MAX_STEPS && volumeTransparency > VOLUME_EARLY_EXIT_ALPHA; ++i) {
+    for (uint i = 0; i < VOLUME_MAX_STEPS && volumeTransparency > VOLUME_EARLY_EXIT_ALPHA; ++i) {
         // Random jitter inside step range to prevent banding
-        float random = rnd(vec2(rnd(gl_FragCoord.xy), float(i)));
+        uint seed2 = hash(seed, i);
+        float random = toFloat(seed2);
         float stepT = abs(float(i) + (random - 0.5) * 0.5) * VOLUME_STEP_SIZE;
         vec3 volumeSample = volumeStart + rayDir * stepT;
 
         // Sample is outside of volume
         float dist = map(volumeSample);
         if (dist > RAYMARCHING_MIN_DIST) {
+            fragColor = vec4(1, 0, 0, 1);
+            return;
             break;
         }
 
         // Reduce transparency based on density
-        volumeTransparency *= getOpacity(volumeSample, i);
+        volumeTransparency *= getOpacity(volumeSample, i, dist);
 
         // Sample along light ray
         float lightTransparency = 1.0;
         vec3 lightRayDir = normalize(lightPosition - volumeSample);
-        for (int j = 0; j < VOLUME_MAX_LIGHT_STEPS && lightTransparency > VOLUME_EARLY_EXIT_ALPHA; ++j) {
+        for (uint j = 0; j < VOLUME_MAX_LIGHT_STEPS && lightTransparency > VOLUME_EARLY_EXIT_ALPHA; ++j) {
 
             // Random jitter inside step range to prevent banding
-            random = rnd(vec2(rnd(gl_FragCoord.xy), float(j)));
+            uint seed3 = hash(seed2, j);
+            float random2 = toFloat(seed3);
             float lightT = abs(float(j) + (random - 0.5) * 0.5) * VOLUME_STEP_SIZE;
             vec3 lightSample = volumeSample + lightRayDir * lightT;
 
@@ -121,7 +205,7 @@ void main() {
             }
 
             // Reduce transparency based on density
-            lightTransparency *= getOpacity(lightSample, j);
+            lightTransparency *= getOpacity(lightSample, j, dist);
         }
 
         float cosTheta = acos(abs(dot(lightRayDir, -rayDir)));
@@ -141,7 +225,7 @@ void main() {
                * volumeTransparency;
 
         // Heuristic early ray stop optimization
-        if(russianRoulette(i, vec2(random, random))) {
+        if(russianRoulette(i, seed2)) {
             break;
         }
     }
@@ -149,8 +233,12 @@ void main() {
     float opacity = 1.0 - volumeTransparency;
 
     if (lightSourceHit) {
-        color = mix(color, lightColor, volumeTransparency);
+        color = mix(color, lightColor, 1.0);
     }
     color = toneMapper(color);
-    fragColor = vec4(color, opacity);
+
+    color = mix(color, background(rayDir), opacity);
+
+    fragColor = vec4(color, 1.0);
 }
+*/

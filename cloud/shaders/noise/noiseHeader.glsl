@@ -1,13 +1,3 @@
-// Shared by the GPU noise generators. Replaces the CPU generation of the old cloud renderer
-// (float32 data uploaded as RGBA32F), so textures can be R16F and regenerate in milliseconds.
-// Include after `#version 450` and `#extension GL_GOOGLE_include_directive : require`.
-//
-// Bindings: 0 NoiseParams   1 raw values   2 stats   3 output texture
-// stats = [ orderedMin, orderedMax, resX, resY, resZ ]; the host initialises it before each
-// generation (min = 0xFFFFFFFF, max = 0).
-//
-// Signed `%` on vectors does not survive SPIR-V -> WGSL (Naga), hence posMod.
-
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
 layout(std140, set = 0, binding = 0) uniform NoiseParams {

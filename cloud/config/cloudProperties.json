@@ -1,115 +1,19 @@
 [
     {
-        "default": 0.8999999761581421,
-        "max": 1.0,
+        "default": 6.0,
+        "max": 10.0,
         "min": 0.0,
         "name": "absorption",
         "role": "default",
         "type": "float"
     },
     {
-        "default": 0.07000000029802322,
+        "default": 0.33,
         "max": 1.0,
         "min": 0.0,
         "name": "border",
         "role": "default",
         "type": "float"
-    },
-    {
-        "default": [
-            32,
-            32,
-            32
-        ],
-        "max": 256,
-        "min": 1,
-        "name": "worleyResolution",
-        "role": "default",
-        "type": "ivec3"
-    },
-    {
-        "default": 0.5659999847412109,
-        "max": 1.0,
-        "min": 0.0,
-        "name": "c1",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": 0.9129999876022339,
-        "max": 1.0,
-        "min": 0.0,
-        "name": "c2",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": 0.9860000014305115,
-        "max": 1.0,
-        "min": 0.0,
-        "name": "c3",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": [
-            64,
-            64,
-            64
-        ],
-        "max": 256,
-        "min": 1,
-        "name": "fbmResolution",
-        "role": "default",
-        "type": "ivec3"
-    },
-    {
-        "default": 1.0,
-        "max": 10.0,
-        "min": 0.0,
-        "name": "amplitude",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": 8,
-        "max": 16,
-        "min": 1,
-        "name": "octaveCount",
-        "role": "default",
-        "type": "int"
-    },
-    {
-        "default": 0.5,
-        "max": 1.0,
-        "min": 0.0,
-        "name": "persistence",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": 2,
-        "max": 20,
-        "min": 1,
-        "name": "lacunarity",
-        "role": "default",
-        "type": "int"
-    },
-    {
-        "default": 16.0,
-        "max": 100.0,
-        "min": 0.009999999776482582,
-        "name": "scale",
-        "role": "default",
-        "type": "float"
-    },
-    {
-        "default": 2309461,
-        "max": 999999999,
-        "min": 0,
-        "name": "seed",
-        "role": "default",
-        "type": "int"
     },
     {
         "default": 0.8999999761581421,
@@ -141,8 +45,8 @@
             0.0,
             1.5
         ],
-        "max": 100.0,
-        "min": -100.0,
+        "max": 3.0,
+        "min": -3.0,
         "name": "lightPosition",
         "role": "default",
         "type": "vec3"
@@ -174,22 +78,6 @@
         "name": "gamma",
         "role": "default",
         "type": "float"
-    },
-    {
-        "default": false,
-        "max": "n/a",
-        "min": "n/a",
-        "name": "reloadWorley",
-        "role": "button",
-        "type": "bool"
-    },
-    {
-        "default": false,
-        "max": "n/a",
-        "min": "n/a",
-        "name": "reloadFBM",
-        "role": "button",
-        "type": "bool"
     },
     {
         "default": false,

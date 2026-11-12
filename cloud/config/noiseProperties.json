@@ -1,0 +1,90 @@
+[
+    {
+        "default": 5,
+        "max": 10,
+        "min": 1,
+        "name": "resolution",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 0.9,
+        "max": 1.0,
+        "min": 0.0,
+        "name": "c1",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.23,
+        "max": 1.0,
+        "min": 0.0,
+        "name": "c2",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.16,
+        "max": 1.0,
+        "min": 0.0,
+        "name": "c3",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 1.0,
+        "max": 10.0,
+        "min": 0.0,
+        "name": "amplitude",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 8,
+        "max": 16,
+        "min": 1,
+        "name": "octaveCount",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 0.5,
+        "max": 1.0,
+        "min": 0.0,
+        "name": "persistence",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 2,
+        "max": 20,
+        "min": 1,
+        "name": "lacunarity",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 16.0,
+        "max": 100.0,
+        "min": 0.009999999776482582,
+        "name": "scale",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "reloadWorley",
+        "role": "button",
+        "type": "bool"
+    },
+    {
+        "default": false,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "reloadFBM",
+        "role": "button",
+        "type": "bool"
+    }
+]

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -31,8 +32,8 @@ enum NoiseBinding : uint32_t { kNoiseParams = 0, kRaw = 1, kStats = 2, kOutput =
 enum RenderBinding : uint32_t { kCloudParams = 0, kFrame = 1, kWorley = 2, kFbm = 3, kSampler = 4, kPreview = 5 };
 
 constexpr uint32_t kPreviewSize = 256;
-constexpr int kPreviewCount = 3; // worley, fbm, combined
-constexpr const char* kPreviewNames[kPreviewCount] = {"Worley", "FBM", "Combined (Worley + FBM)"};
+constexpr int kPreviewCount = 3; // worley, fbm, worley + fbm
+constexpr const char* kPreviewNames[kPreviewCount] = {"Worley", "FBM", "Worley + FBM"};
 
 struct PreviewBlockData { // std140 PreviewBlock in noisePreview.frag
     int32_t mode;
@@ -50,13 +51,17 @@ public:
     void onInit(rhi::Device& device) override {
         device_ = &device;
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/cloudProperties.json");
+        noiseProps_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/noiseProperties.json");
+        // Fresh noise every launch; not exposed in the GUI.
+        const int seed = int(uint32_t(std::chrono::system_clock::now().time_since_epoch().count()) & 0x7fffffffu);
+        noiseProps_.add({"seed", seed, seed, {}, {}});
         frame_ = core::PropertySystem(std::vector<core::Property>{
             {"cameraEye", glm::vec3(0), glm::vec3(0), {}, {}},
             {"cameraCenter", glm::vec3(0), glm::vec3(0), {}, {}},
             {"cameraUp", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
             {"cameraFovDeg", 60.f, 60.f, {}, {}},
             {"aspect", 1.f, 1.f, {}, {}},
-            {"totalTime", 0.f, 0.f, {}, {}},
+            {"frameCounter", 0, 0, {}, {}},
         });
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -88,9 +93,9 @@ public:
             return std::make_unique<shader::ReloadableComputePipeline>(
                 device, shaders + name, includes, std::vector<rhi::BindGroupLayout*>{noiseLayout_.get()});
         };
-        worleyGen_ = compute("worleyGen.comp");
-        fbmGen_ = compute("fbmGen.comp");
-        normalize_ = compute("normalize.comp");
+        worleyGen_ = compute("noise/worleyGen.comp");
+        fbmGen_ = compute("noise/fbmGen.comp");
+        normalize_ = compute("noise/normalize.comp");
 
         rhi::RenderPipelineDesc rp;
         rp.bindGroupLayouts = {renderLayout_.get()};
@@ -103,7 +108,7 @@ public:
         pp.bindGroupLayouts = {previewLayout_.get()};
         pp.colorFormats = {rhi::Format::RGBA8Unorm};
         preview_ = std::make_unique<shader::ReloadableRenderPipeline>(
-            device, shaders + "quad.vert", shaders + "noisePreview.frag", includes, pp);
+            device, shaders + "quad.vert", shaders + "noise/noisePreview.frag", includes, pp);
         for (int i = 0; i < kPreviewCount; ++i) {
             previewBuffers_[i] = uniform(sizeof(PreviewBlockData), "noise preview");
             rhi::TextureDesc td;
@@ -150,6 +155,7 @@ public:
     void onUpdate(float dt, const platform::InputState& input) override {
         dt_ = dt;
         time_ += dt;
+        frameCounter_ += 1;
         retired_.clear(); // ImGui has finished with last frame's textures
 
         if (input.wasPressed(platform::Key::F2)) useOrbit_ = !useOrbit_;
@@ -163,12 +169,12 @@ public:
         render_->update();
         preview_->update();
 
-        if (properties_.get<bool>("reloadWorley") || worleyChanged) {
-            properties_.set<bool>("reloadWorley", false);
+        if (noiseProps_.get<bool>("reloadWorley") || worleyChanged) {
+            noiseProps_.set<bool>("reloadWorley", false);
             generate(worley_, false);
         }
-        if (properties_.get<bool>("reloadFBM") || fbmChanged) {
-            properties_.set<bool>("reloadFBM", false);
+        if (noiseProps_.get<bool>("reloadFBM") || fbmChanged) {
+            noiseProps_.set<bool>("reloadFBM", false);
             generate(fbm_, true);
         }
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
@@ -185,7 +191,7 @@ public:
         frame_.set<glm::vec3>("cameraUp", camera_.up());
         frame_.set<float>("cameraFovDeg", camera_.fovDegrees());
         frame_.set<float>("aspect", float(viewport_.x) / float(viewport_.y));
-        frame_.set<float>("totalTime", time_);
+        frame_.set<int>("frameCounter", frameCounter_);
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
         device_->writeBuffer(*frameBuffer_, 0, frame);
@@ -205,27 +211,70 @@ public:
 private:
     void noisePreviewPanel() {
         ui::placeNextWindow({10, 650}, {830, 330});
-        if (ImGui::Begin("Noise preview")) {
-            ImGui::SliderFloat("Tiles", &previewTiles_, 1.f, 4.f, "%.1f");
+        if (ImGui::Begin("Noise")) {
+            // Parameters on the left, previews on the right.
+            ImGui::BeginChild("noiseParams", ImVec2(280, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+            noiseParamWidgets();
+            ImGui::EndChild();
             ImGui::SameLine();
+            ImGui::BeginGroup();
+            ImGui::PushItemWidth(160); // fixed so the labels stay visible as the panel grows
+            ImGui::SliderFloat("Tiles", &previewTiles_, 1.f, 4.f, "%.1f");
             ImGui::SliderFloat("Slice z", &previewSlice_, -0.5f, 0.5f);
-            const float side = std::max(64.f, (ImGui::GetContentRegionAvail().x -
-                                               2 * ImGui::GetStyle().ItemSpacing.x) / kPreviewCount);
+            ImGui::PopItemWidth();
+            const float spacing = ImGui::GetStyle().ItemSpacing.x;
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float textH = ImGui::GetTextLineHeightWithSpacing();
+            // Single row, as large as fits.
+            const float side = std::max(
+                48.f, std::min((avail.x - (kPreviewCount - 1) * spacing) / kPreviewCount, avail.y - textH));
 #ifdef __EMSCRIPTEN__
             const ImVec2 uv0(0, 0), uv1(1, 1);
 #else
             const ImVec2 uv0(0, 1), uv1(1, 0);
 #endif
             for (int i = 0; i < kPreviewCount; ++i) {
-                if (i) ImGui::SameLine();
+                if (i > 0) ImGui::SameLine();
                 ImGui::BeginGroup();
                 ImGui::TextUnformatted(kPreviewNames[i]);
                 ImGui::Image(ImTextureRef(static_cast<ImTextureID>(previewTargets_[i]->nativeHandle())),
                              ImVec2(side, side), uv0, uv1);
                 ImGui::EndGroup();
             }
+            ImGui::EndGroup();
         }
         ImGui::End();
+    }
+
+    void noiseParamWidgets() {
+        using core::PropertyRole;
+        const std::vector<core::Property> props = noiseProps_.all(); // widgets assign while iterating
+        for (const auto& p : props) {
+            if (p.name == "seed") continue; // time-based, set at startup
+            const char* name = p.name.c_str();
+            const bool bounded = p.min && p.max;
+            switch (p.value.index()) {
+            case 0:
+                if (ImGui::Button(name)) noiseProps_.set<bool>(p.name, true);
+                break;
+            case 1: {
+                int v = std::get<int>(p.value);
+                const char* fmt = p.name == "resolution" ? "2^%d" : "%d";
+                if (bounded ? ImGui::SliderInt(name, &v, int(*p.min), int(*p.max), fmt) : ImGui::DragInt(name, &v, 1.f, 0, 0, fmt))
+                    noiseProps_.set<int>(p.name, v);
+                break;
+            }
+            case 2: {
+                float v = std::get<float>(p.value);
+                if (bounded ? ImGui::SliderFloat(name, &v, float(*p.min), float(*p.max)) : ImGui::DragFloat(name, &v, 0.01f))
+                    noiseProps_.set<float>(p.name, v);
+                break;
+            }
+            default: break;
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::Button("Reset to defaults")) noiseProps_.reset();
     }
 
     void renderPreviews() {
@@ -264,8 +313,7 @@ private:
 
     /// Fills `noise` on the GPU: raw values + min/max, then normalisation into the texture.
     void generate(NoiseTexture& noise, bool fbm) {
-        const glm::ivec3 res = glm::max(
-            properties_.get<glm::ivec3>(fbm ? "fbmResolution" : "worleyResolution"), glm::ivec3(1));
+        const glm::ivec3 res(1 << std::clamp(noiseProps_.get<int>("resolution"), 1, 10)); // 2^x, one size for all axes
         if (noise.resolution != res) {
             rhi::TextureDesc td;
             td.dimension = rhi::TextureDimension::D3;
@@ -281,7 +329,7 @@ private:
         }
 
         std::vector<std::byte> params(noiseBlock_.size);
-        for (const auto& p : properties_.writeToBlock(noiseBlock_, params)) warnOnce(p);
+        for (const auto& p : noiseProps_.writeToBlock(noiseBlock_, params)) warnOnce(p);
         device_->writeBuffer(*noiseParamsBuffer_, 0, params);
 
         const uint32_t stats[5] = {0xFFFFFFFFu, 0u, uint32_t(res.x), uint32_t(res.y), uint32_t(res.z)};
@@ -340,7 +388,7 @@ private:
     }
 
     rhi::Device* device_ = nullptr;
-    core::PropertySystem properties_, frame_;
+    core::PropertySystem properties_, noiseProps_, frame_;
     shader::BlockInfo noiseBlock_, paramsBlock_, frameBlock_;
 
     core::PerspectiveCamera camera_{{2, 2, 2}, {0, 0, 0}};
@@ -368,6 +416,7 @@ private:
     std::vector<std::unique_ptr<rhi::Texture>> retired_;
     glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
     float dt_ = 0, time_ = 0;
+    int frameCounter_ = 0;
     std::string lastWarning_;
 };
 

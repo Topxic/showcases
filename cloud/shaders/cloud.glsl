@@ -3,13 +3,15 @@
 
 #include "math.glsl"
 
-#define CLOUD_EXTINCTION_MULT 0.1
+// Bindings:
+//   0: CloudParams (PropertySystem)
+//   1: FrameBlock (camera, time)
+//   2: worley
+//   3: fbm
 
-// Bindings: 0 CloudParams (PropertySystem)   1 FrameBlock (camera, time)   2 worley   3 fbm
-//           4 sampler. Textures and the sampler are separate bindings (WGSL has no combined
-//           image samplers); the OpenGL backend recombines them.
 layout(std140, set = 0, binding = 0) uniform CloudParams {
     float absorption;
+    float border;
     float henyeyGreen_G;
     float henyeyGreen_K;
     uint showFBM;
@@ -27,7 +29,7 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     vec3 cameraCenter;
     float aspect;
     vec3 cameraUp;
-    float totalTime;
+    uint frameCounter;
 };
 
 layout(set = 0, binding = 2) uniform texture3D worleyTex;
@@ -36,25 +38,24 @@ layout(set = 0, binding = 4) uniform sampler noiseSampler;
 
 const vec3 wind1 = vec3(0.06, 0.0, 0.02);
 const vec3 wind2 = vec3(0.12, 0.0, -0.08);
+const float speed = 0.02;
 
 // textureLod, not texture: WGSL requires implicit-derivative sampling to be in uniform control
 // flow, which the per-pixel ray march loop is not. The noise has a single mip level anyway.
-float sampleFBM(vec3 pos, float time) {
+float sampleFBM(vec3 pos, uint offset) {
     vec3 uvw = pos + 0.5;
-    uvw += wind1 * time;
-    uvw += wind2 * (time + cos(pos.y * 2.0) * 0.5);
+    float scaledOffset = speed * offset;
+    uvw += wind1 * scaledOffset;
+    uvw += wind2 * (scaledOffset + cos(pos.y * 2.0) * 0.5);
     return textureLod(sampler3D(fbmTex, noiseSampler), uvw, 0.0).r;
 }
 
-float sampleWorley(vec3 pos, float time) {
+float sampleWorley(vec3 pos, uint offset) {
     vec3 uvw = pos + 0.5;
-    uvw += wind1 * time;
-    uvw += wind2 * (time + sin(pos.y * 2.0) * 0.5);
+    float scaledOffset = speed * offset;
+    uvw += wind1 * scaledOffset;
+    uvw += wind2 * (scaledOffset + sin(pos.y * 2.0) * 0.5);
     return textureLod(sampler3D(worleyTex, noiseSampler), uvw, 0.0).r;
-}
-
-float sampleDensity(vec3 pos, float time) {
-    return sampleWorley(pos, time) + sampleFBM(pos, time);
 }
 
 float henyeyGreenstein(float theta, float g) {
