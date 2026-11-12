@@ -6,30 +6,23 @@
 #include "random.glsl"
 
 #define RAYMARCHING_MIN_DIST 1e-3
-#define RAYMARCHING_MAX_DIST 5e+1
-#define RAYMARCHING_MAX_STEPS 2048
+#define RAYMARCHING_MAX_DIST 4e+1
+#define RAYMARCHING_MAX_STEPS 256
 
-#define VOLUME_EARLY_EXIT_ALPHA 1e-3
+#define VOLUME_EARLY_EXIT_ALPHA 1e-2
 #define VOLUME_STEP_SIZE 0.03
 
-#define RR_MIN_SAMPLES 16
-#define RR_PROBABILITY 0.05
+#define LIGHT_MAX_STEPS 5
+#define LIGHT_STEP_SIZE 0.05
+#define LIGHT_STEP_GROWTH 1.5
+#define LIGHT_EARLY_EXIT_ALPHA 1e-2
+#define AMBIENT_STRENGTH 0.2
+#define LIGHT_SPHERE_RADIUS 0.1
+#define LIGHT_ANIMATION_SPEED 0.01
+#define LIGHT_RIBBON_SIZE vec3(2.5, 1.5, 0.5)
 
 layout(location = 0) in vec2 tc;
 layout(location = 0) out vec4 fragColor;
-
-vec3 toneMapper(vec3 color) {
-    // exposure tone mapping
-    vec3 mapped = vec3(1.0) - exp(-color * exposure);
-    // gamma correction 
-    mapped = pow(mapped, vec3(1.0 / gamma));
-  
-    return mapped;
-}
-
-bool russianRoulette(uint idx, uint seed) {
-    return !(idx < RR_MIN_SAMPLES || toFloat(seed) < RR_PROBABILITY);
-}
 
 float map(vec3 p) {
     const vec3 spacing = vec3(5.0, 5.0, 0.0);
@@ -40,43 +33,128 @@ float map(vec3 p) {
     return mix(sphere, box, 0.5 + 0.5 * sin(0.02 * frameCounter));
 }
 
+vec3 currentLightPosition() {
+    if (animateLight == 0u) {
+        return lightPosition;
+    }
+    float s = LIGHT_ANIMATION_SPEED * float(frameCounter);
+    return LIGHT_RIBBON_SIZE * vec3(sin(s), sin(2.0 * s), cos(s));
+}
+
 float remap(float v, float lo0, float hi0, float lo1, float hi1) {
     return lo1 + (v - lo0) * (hi1 - lo1) / (hi0 - lo0);
 }
 
-float getOpacity(vec3 p, float dist, float fadeout, bool isLightSample) {
-    float density;
-    if (showWorley != 0u) {
-        density = sampleWorley(p, frameCounter);
-    } else if (showFBM != 0u) {
-        density = sampleFBM(p, frameCounter);
-    } else {
-        float worley = sampleWorley(p, frameCounter);
-        float fbm = sampleFBM(p, frameCounter);
-        float acc = 0.5 * (worley + fbm);
-        density = acc;
+float sampleDensity(vec3 p, float sdfDist) {
+    // Offset border by noise
+    float edgeNoise = sampleWorley(p * 2.0, frameCounter);
+    float d = -sdfDist + sdfDist * (edgeNoise - 0.5);
+    float fadeout = smoothstep(0.0, border, d);
+    // Outside or exactly on the border
+    if (fadeout <= 0.0) {
+        return 0.0;
     }
-    density = max(remap(density, 1.0 - fadeout, 1.0, 0.0, 1.0), 0.0);
 
-    if (isLightSample) {
-        return 1.0 - beersPowder(dist * density);
+    float noise;
+    if (showWorley != 0u) {
+        noise = sampleWorley(p, frameCounter);
+    } else if (showFBM != 0u) {
+        noise = sampleFBM(p, frameCounter);
     } else {
-        return beersLaw(dist * density);
+        noise = 0.5 * (sampleWorley(p, frameCounter) + sampleFBM(p, frameCounter));
     }
+    return max(remap(noise, 1.0 - fadeout, 1.0, 0.0, 1.0), 0.0);
+}
+
+float marchStep(vec3 ro, vec3 rd, inout float t, float volStep, out float segLen) {
+    vec3 p = ro + rd * t;
+    float dist = map(p);
+
+    if (dist < RAYMARCHING_MIN_DIST) {
+        segLen = volStep;
+        t += volStep;
+        return sampleDensity(p, dist);
+    }
+
+    segLen = dist;
+    t += dist;
+    return 0.0;
+}
+
+float lightTransmittance(vec3 p, vec3 L, float maxDist, float jitter) {
+    float t = 0.0;
+    // Jitter the whole step sequence to prevent banding
+    float stepSize = LIGHT_STEP_SIZE * (0.75 + 0.5 * jitter);
+    float opticalDepth = 0.0;
+
+    for (uint j = 0u; j < LIGHT_MAX_STEPS && t < maxDist; ++j) {
+        float segLen;
+        // Don't integrate past the light source
+        float density = marchStep(p, L, t, min(stepSize, maxDist - t), segLen);
+        opticalDepth += density * segLen;
+
+        if (beersLaw(opticalDepth) < LIGHT_EARLY_EXIT_ALPHA) {
+            break;
+        }
+        stepSize *= LIGHT_STEP_GROWTH;
+    }
+
+    return beersLaw(opticalDepth);
+}
+
+vec3 inScatteredLight(vec3 p, vec3 rayDir, vec3 lightPos, uint seed) {
+    vec3 toLight = lightPos - p;
+    float lightDist = max(length(toLight), 1e-4);
+    vec3 L = toLight / lightDist;
+
+    float shadow = lightTransmittance(p, L, lightDist, toFloat(hash(seed, 1u)));
+
+    float theta = acos(clamp(dot(rayDir, L), -1.0, 1.0));
+    // Include backwards scattering component
+    float phase = mix(
+        henyeyGreenstein(theta, henyeyGreen_G),
+        henyeyGreenstein(theta, -henyeyGreen_G),
+        henyeyGreen_K);
+
+    // Falloff clamped at the light sphere: samples right next to the light would blow up otherwise
+    float falloffDist = max(lightDist, LIGHT_SPHERE_RADIUS);
+    return lightIntensity * lightColor * shadow * phase / (falloffDist * falloffDist);
 }
 
 vec3 background(vec3 dir) {
     const vec3 c1 = vec3(7, 42, 200) / 255.0;
     const vec3 c2 = vec3(30, 150, 252) / 255.0;
-    const vec3 c3 = vec3(162, 214, 249) / 255.0;
-    const float horizon = 0.1;
+    const float horizon = 0.2;
 
     float pitch = atan(dir.z, length(dir.xy));
-    if (pitch > horizon) {
-        return mix(c1, c2, smoothstep(1.0, horizon, pitch));
-    } else {
-        return mix(c3, c2, smoothstep(0.0, horizon, pitch));
+    return mix(c1, c2, smoothstep(horizon, 0.0, pitch));
+}
+
+// Distance along the ray to the first hit with the sphere, or -1 if missed/behind the origin.
+float intersectSphere(vec3 ro, vec3 rd, vec3 center, float radius) {
+    vec3 oc = ro - center;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - radius * radius;
+    float h = b * b - c;
+    if (h < 0.0) {
+        return -1.0;
     }
+    h = sqrt(h);
+    float t = -b - h;
+    // Camera inside the sphere -> use the exit point
+    if (t < 0.0) {
+        t = -b + h;
+    }
+    return t;
+}
+
+vec3 toneMapper(vec3 color) {
+    // exposure tone mapping
+    vec3 mapped = vec3(1.0) - exp(-color * exposure);
+    // gamma correction
+    mapped = pow(mapped, vec3(1.0 / gamma));
+
+    return mapped;
 }
 
 void main() {
@@ -84,161 +162,47 @@ void main() {
     vec3 rayDir = spawnRay(tc);
     float t = 0.0;
     float transmittance = 1.0;
-    vec3 color = vec3(0.0);
-    bool isInsideCloud = false;
+    // Premultiplied by the cloud's opacity
+    vec3 cloudColor = vec3(0.0);
+    vec3 ambient = AMBIENT_STRENGTH * background(vec3(0.0, 0.0, 1.0));
 
-    for (uint i = 0; i < RAYMARCHING_MAX_STEPS; ++i) {
+    vec3 lightPos = currentLightPosition();
 
-        vec3 rayPos = cameraEye + rayDir * t;
-        float dist = map(rayPos);
+    // The light sphere is an opaque surface: march only up to it
+    float tLight = intersectSphere(cameraEye, rayDir, lightPos, LIGHT_SPHERE_RADIUS);
+    bool lightHit = tLight >= 0.0;
+    float tMax = lightHit ? min(tLight, RAYMARCHING_MAX_DIST) : RAYMARCHING_MAX_DIST;
 
-        if (dist > 0.0) {
-            isInsideCloud = false;
-        }
-
-        // Ray is leaving scene -> add background contribution
-        if (t > RAYMARCHING_MAX_DIST || transmittance < VOLUME_EARLY_EXIT_ALPHA) {
-            color += transmittance * background(rayDir);
+    for (uint i = 0u; i < RAYMARCHING_MAX_STEPS; ++i) {
+        if (t > tMax || transmittance < VOLUME_EARLY_EXIT_ALPHA) {
             break;
         }
 
-        // Ray is right in front of cloud volume
-        if (!isInsideCloud && dist < RAYMARCHING_MIN_DIST) {
-            // Step into the cloud volume
-            rayPos += 0.5 * VOLUME_STEP_SIZE * rayDir;
-            t += 0.5 * VOLUME_STEP_SIZE;
-            isInsideCloud = true;
+        uint stepSeed = hash(seed, i);
+        // Randomly jitter stepsize to prevent banding
+        float stepSize = VOLUME_STEP_SIZE * (0.75 + 0.5 * toFloat(stepSeed));
+        vec3 rayPos = cameraEye + rayDir * t;
+
+        float segLen;
+        float density = marchStep(cameraEye, rayDir, t, stepSize, segLen);
+        // Empty space: nothing to light
+        if (density <= 0.0) {
+            continue;
         }
 
-        if (isInsideCloud) {
-            // Offset border by noise
-            float edgeNoise = sampleWorley(rayPos * 2.0, frameCounter);
-            float d = -dist + dist * (edgeNoise - 0.5);
-            float fadeout = smoothstep(0.0, border, d);
+        float stepTransmittance = beersLaw(density * segLen);
+        vec3 light = inScatteredLight(rayPos, rayDir, lightPos, stepSeed) + ambient;
+        cloudColor += transmittance * (1.0 - stepTransmittance) * light;
+        transmittance *= stepTransmittance;
+    }
 
-            // Randomly jitter stepsize to prevent banding
-            float stepSize = VOLUME_STEP_SIZE * (0.75 + 0.5 * toFloat(hash(seed, i)));
-            transmittance *= getOpacity(rayPos, stepSize, fadeout, false);
-            t += stepSize;
-        } else {
-            t += dist;
-        }
+    float alpha = 1.0 - transmittance;
+    // Whatever is behind the clouds: the light sphere or the sky
+    vec3 behind = lightHit ? lightColor : background(rayDir);
+    vec3 color = transmittance * behind;
+    if (alpha > 0.0) {
+        color += alpha * toneMapper(cloudColor / alpha);
     }
 
     fragColor = vec4(color, 1);
 }
-
-/*
-void main() {
-    uint seed = hash(uint(gl_FragCoord.x), uint(gl_FragCoord.y), uint(frameCounter));
-    vec3 rayDir = spawnRay(tc);
-    float t = 0.0;
-    bool hit = false;
-    for (int i = 0; i < RAYMARCHING_MAX_STEPS && t < RAYMARCHING_MAX_DIST; ++i) {
-        
-        vec3 rayPos = cameraEye + rayDir * t;
-        float dist = map(rayPos);
-
-        if (dist < RAYMARCHING_MIN_DIST) {
-            hit = true;
-            break;
-        }
-        t += dist;
-    }
-
-    // Check for intersection with point light
-    vec3 pointLightPlane = intersectLinePlane(cameraEye, rayDir, lightPosition, -rayDir);
-    bool lightSourceHit = distance(lightPosition, pointLightPlane) < 0.1 &&
-                          dot(normalize(lightPosition - cameraEye), rayDir) > 0.0;
-
-    // No volume hit => discard
-    if (!hit) {
-        if (lightSourceHit) {
-            fragColor = vec4(lightColor, 1.0);
-            return;
-        } else {
-            discard;
-        }
-    }
-
-    // Sample cloud volume
-    vec3 volumeStart = cameraEye + rayDir * t;
-    t = 0.0;
-    vec3 color = vec3(0.0);
-    float volumeTransparency = 1.0;
-
-    // Sample through volume with constant step size 
-    // until max iteration exceeded or end of volume reached
-    for (uint i = 0; i < VOLUME_MAX_STEPS && volumeTransparency > VOLUME_EARLY_EXIT_ALPHA; ++i) {
-        // Random jitter inside step range to prevent banding
-        uint seed2 = hash(seed, i);
-        float random = toFloat(seed2);
-        float stepT = abs(float(i) + (random - 0.5) * 0.5) * VOLUME_STEP_SIZE;
-        vec3 volumeSample = volumeStart + rayDir * stepT;
-
-        // Sample is outside of volume
-        float dist = map(volumeSample);
-        if (dist > RAYMARCHING_MIN_DIST) {
-            fragColor = vec4(1, 0, 0, 1);
-            return;
-            break;
-        }
-
-        // Reduce transparency based on density
-        volumeTransparency *= getOpacity(volumeSample, i, dist);
-
-        // Sample along light ray
-        float lightTransparency = 1.0;
-        vec3 lightRayDir = normalize(lightPosition - volumeSample);
-        for (uint j = 0; j < VOLUME_MAX_LIGHT_STEPS && lightTransparency > VOLUME_EARLY_EXIT_ALPHA; ++j) {
-
-            // Random jitter inside step range to prevent banding
-            uint seed3 = hash(seed2, j);
-            float random2 = toFloat(seed3);
-            float lightT = abs(float(j) + (random - 0.5) * 0.5) * VOLUME_STEP_SIZE;
-            vec3 lightSample = volumeSample + lightRayDir * lightT;
-
-            // Sample is outside of volume
-            dist = map(lightSample);
-            if (dist > RAYMARCHING_MIN_DIST) {
-                break;
-            }
-
-            // Reduce transparency based on density
-            lightTransparency *= getOpacity(lightSample, j, dist);
-        }
-
-        float cosTheta = acos(abs(dot(lightRayDir, -rayDir)));
-        // Include backwards scattering component
-        float phase = mix(
-            henyeyGreenstein(cosTheta, henyeyGreen_G), 
-            henyeyGreenstein(cosTheta, -henyeyGreen_G),
-            henyeyGreen_K);
-        // Weight by distance
-        float lightRayDist = distance(lightPosition, volumeSample);
-
-        color += lightIntensity 
-               * lightTransparency 
-               * phase 
-               * 1.0 / (lightRayDist * lightRayDist)
-               * lightColor 
-               * volumeTransparency;
-
-        // Heuristic early ray stop optimization
-        if(russianRoulette(i, seed2)) {
-            break;
-        }
-    }
-
-    float opacity = 1.0 - volumeTransparency;
-
-    if (lightSourceHit) {
-        color = mix(color, lightColor, 1.0);
-    }
-    color = toneMapper(color);
-
-    color = mix(color, background(rayDir), opacity);
-
-    fragColor = vec4(color, 1.0);
-}
-*/

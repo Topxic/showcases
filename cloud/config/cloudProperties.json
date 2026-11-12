@@ -1,6 +1,6 @@
 [
     {
-        "default": 6.0,
+        "default": 6.5,
         "max": 10.0,
         "min": 0.0,
         "name": "absorption",
@@ -32,8 +32,8 @@
         "type": "float"
     },
     {
-        "default": 40.0,
-        "max": 1000.0,
+        "default": 30.0,
+        "max": 50.0,
         "min": 0.0,
         "name": "lightIntensity",
         "role": "default",
@@ -50,6 +50,14 @@
         "name": "lightPosition",
         "role": "default",
         "type": "vec3"
+    },
+    {
+        "default": true,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "animateLight",
+        "role": "checkbox",
+        "type": "bool"
     },
     {
         "default": [

@@ -391,7 +391,7 @@ private:
     core::PropertySystem properties_, noiseProps_, frame_;
     shader::BlockInfo noiseBlock_, paramsBlock_, frameBlock_;
 
-    core::PerspectiveCamera camera_{{2, 2, 2}, {0, 0, 0}};
+    core::PerspectiveCamera camera_{{3, 2.8, 0.5}, {0, 0, 0.2}};
     core::OrbitalControls orbit_{0.005f, 0.1f, {0, 0, 0}};
     core::FreeControls free_{0.005f, 0.5f};
     bool useOrbit_ = true;

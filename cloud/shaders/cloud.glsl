@@ -16,6 +16,7 @@ layout(std140, set = 0, binding = 0) uniform CloudParams {
     float henyeyGreen_K;
     uint showFBM;
     uint showWorley;
+    uint animateLight;
     float exposure;
     float gamma;
     float lightIntensity;
