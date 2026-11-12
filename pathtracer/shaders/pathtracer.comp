@@ -2,7 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "sample.glsl"
-#include "random.glsl"
 
 layout(local_size_x = 16, local_size_y = 16) in; // 256 invocations
 
@@ -71,64 +70,53 @@ float planeSDF(vec3 p, vec3 n) {
     return abs(dot(p, n));
 }
 
+// Scene objects, uploaded by the application each frame (moved/rotated/scaled by the gizmo).
+// Each primitive is evaluated in its local frame at invModel * p. Under non-uniform scale the
+// local distance is not a world distance; multiplying by the smallest axis scale (distScale)
+// keeps it a lower bound, so ray marching stays safe.
+#define SDF_PLANE 0        // local XZ plane through the origin
+#define SDF_BOX 1          // half extents params.xyz
+#define SDF_ROUNDED_BOX 2  // half extents params.xyz, corner radius params.w
+#define SDF_SPHERE 3       // radius params.x
+
+struct SdfObject {
+    mat4 invModel;
+    vec4 params;
+    int type;
+    int material;
+    float distScale;
+    float pad;
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer SceneObjects {
+    SdfObject objects[];
+};
+
+float objectSDF(SdfObject o, vec3 p) {
+    vec3 q = (o.invModel * vec4(p, 1.0)).xyz;
+    float d;
+    if (o.type == SDF_PLANE) {
+        d = planeSDF(q, vec3(0, 1, 0));
+    } else if (o.type == SDF_BOX) {
+        d = cubeSDF(q, o.params.xyz);
+    } else if (o.type == SDF_ROUNDED_BOX) {
+        d = roundedCubeSDF(q, o.params.xyz, o.params.w);
+    } else {
+        d = sphereSDF(q, o.params.x);
+    }
+    return d * o.distScale;
+}
+
 RayHit map(vec3 p) {
     RayHit hit = INVALID_RAYHIT;
-    float dist = maximalRayMarchingDistance;
-
-    // Ground checkboard plane
-    dist = planeSDF(p - vec3(0, -1.2, 0), vec3(0, 1, 0));
-    if (dist < hit.d) 
-    {
-        hit.d = dist;
-        hit.matIdx = 3;
+    for (int i = 0; i < objectCount; i++) {
+        float dist = objectSDF(objects[i], p);
+        if (dist < hit.d) {
+            hit.d = dist;
+            hit.matIdx = objects[i].material;
+        }
     }
-
-    dist = cubeSDF(p - vec3(0, 3, 3), vec3(1, 0.01, 1));
-    if (dist < hit.d)
-    {
-        hit.d = dist;
-        hit.matIdx = 2;
-    }
-
-    // Central white light plane
-    dist = cubeSDF(p - vec3(0, 10, 0), vec3(1, 0.01, 1));
-    if (dist < hit.d) 
-    {
-        hit.d = dist;
-        hit.matIdx = 7;
-    }
-
-    // Half diffuse platform
-    dist = cubeSDF(p - vec3(0, 0.2, 0), vec3(3, 0.1, 3));
-    if (dist < hit.d)
-    {
-        hit.d = dist;
-        hit.matIdx = 4;
-    }
-
-    // Glass block
-    dist = roundedCubeSDF(p - vec3(0, 2.0, 0), vec3(1, 0.5, 1), 0.1);
-    if (dist < hit.d)
-    {
-        hit.d = dist;
-        hit.matIdx = 6;
-    }
-
-    // 2 Glass spheres
-    dist = sphereSDF(p - vec3(3.5, 1.5, -2), 0.7);
-    if (dist < hit.d)
-    {
-        hit.d = dist;
-        hit.matIdx = 5;
-    }
-    dist = sphereSDF(p - vec3(-3.5, 1.5, -2), 0.7);
-    if (dist < hit.d)
-    {
-        hit.d = dist;
-        hit.matIdx = 5;
-    }
-
-    return hit;    
+    return hit;
 }
 
 vec3 getNormal(vec3 p) {

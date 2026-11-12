@@ -1,6 +1,7 @@
 // SDF path tracer: ray-marched scene (planes, boxes, spheres) with diffuse/glossy reflection,
 // refraction (Schlick Fresnel), depth of field and progressive accumulation. The image resolution
-// follows the scene window and "Save picture" uses asynchronous readback.
+// follows the scene window and "Save picture" uses asynchronous readback. Objects are selected
+// in the "Objects" panel and moved, rotated and scaled with a transform gizmo in the scene.
 #include "CameraPanel.h"
 #include "Panels.h"
 
@@ -12,16 +13,23 @@
 #include "plr/shader/ReloadablePipeline.h"
 #include "plr/ui/Gui.h"
 
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <imgui.h>
 #include <stb_image_write.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <span>
+#include <string>
+#include <vector>
 
 using namespace plr;
 
@@ -29,7 +37,53 @@ namespace {
 
 constexpr glm::uvec2 kWorkgroup{16, 16}; // matches calculateScene.comp (256 invocations)
 
-enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2 };
+enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3 };
+
+// The ray generation in pathtracer.comp spans ndc -1..1 vertically along the camera's up axis,
+// i.e. a 90 degree vertical field of view, with world up fixed to +Y. The gizmo must use the
+// same view and projection to line up with the image.
+constexpr float kShaderFovYDeg = 90.f;
+constexpr glm::vec3 kShaderWorldUp{0, 1, 0};
+
+// Must match SDF_* and the material table in pathtracer.comp.
+enum class SdfType : int32_t { Plane = 0, Box = 1, RoundedBox = 2, Sphere = 3 };
+enum Material : int32_t {
+    kRedLight, kGreenLight, kBlueLight, kPlaneMat, kDiffuse, kGlossy, kGlass, kWhiteLight
+};
+
+struct SdfObject {
+    std::string name;
+    SdfType type;
+    glm::vec4 params; // see SdfObject in pathtracer.comp
+    int32_t material;
+    glm::mat4 initialModel;
+    glm::mat4 model = initialModel;
+};
+
+// std430 layout of SdfObject in pathtracer.comp.
+struct GpuSdfObject {
+    glm::mat4 invModel;
+    glm::vec4 params;
+    int32_t type;
+    int32_t material;
+    float distScale;
+    float pad;
+};
+static_assert(sizeof(GpuSdfObject) == 96);
+
+glm::mat4 translation(glm::vec3 t) { return glm::translate(glm::mat4(1.f), t); }
+
+std::vector<SdfObject> defaultScene() {
+    return {
+        {"Ground plane", SdfType::Plane, {}, kPlaneMat, translation({0, -1.2f, 0})},
+        {"Blue light", SdfType::Box, {1, 0.01f, 1, 0}, kBlueLight, translation({0, 3, 3})},
+        {"White light", SdfType::Box, {1, 0.01f, 1, 0}, kWhiteLight, translation({0, 10, 0})},
+        {"Platform", SdfType::Box, {3, 0.1f, 3, 0}, kDiffuse, translation({0, 0.2f, 0})},
+        {"Glass block", SdfType::RoundedBox, {1, 0.5f, 1, 0.1f}, kGlass, translation({0, 2, 0})},
+        {"Sphere right", SdfType::Sphere, {0.7f, 0, 0, 0}, kGlossy, translation({3.5f, 1.5f, -2})},
+        {"Sphere left", SdfType::Sphere, {0.7f, 0, 0, 0}, kGlossy, translation({-3.5f, 1.5f, -2})},
+    };
+}
 
 class PathTracerApp final : public platform::App {
 public:
@@ -43,6 +97,7 @@ public:
             {"cameraDirection", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
             {"frameCounter", 0, 0, {}, {}},
             {"update", false, false, {}, {}},
+            {"objectCount", 0, 0, {}, {}},
         });
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -55,7 +110,8 @@ public:
         computeLayout_ = device.createBindGroupLayout(
             {{{kParams, T::UniformBuffer, S::Compute, false},
               {kFrame, T::UniformBuffer, S::Compute, false},
-              {kImage, T::StorageBuffer, S::Compute, false}}});
+              {kImage, T::StorageBuffer, S::Compute, false},
+              {kObjects, T::ReadOnlyStorageBuffer, S::Compute, false}}});
         renderLayout_ = device.createBindGroupLayout(
             {{{kFrame, T::UniformBuffer, S::Fragment, false},
               {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
@@ -76,6 +132,9 @@ public:
         if (!paramsBlock_.size || !frameBlock_.size) throw std::runtime_error("uniform blocks not found");
         paramsBuffer_ = uniform(paramsBlock_.size, "params");
         frameBuffer_ = uniform(frameBlock_.size, "frame");
+        objectsBuffer_ = device.createBuffer({objects_.size() * sizeof(GpuSdfObject),
+                                              rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst,
+                                              "scene objects"});
 
         orbit_.setRadiusLimits(1.f, 10.f);
         resizeImage({1024, 576});
@@ -83,10 +142,28 @@ public:
 
     void onGui() override {
         showcase::fpsPanel(dt_);
-        ui::propertyPanel("Pathtracer params", properties_, {10, 170}, {310, 430});
+        ui::propertyPanel("Pathtracer params", properties_, {10, 170}, {310, 250});
         cameraPanel_.show(camera_);
-        const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
-        if (size.x > 0 && size.y > 0) pendingSize_ = size;
+        objectsPanel();
+
+        const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
+        if (size.x > 0 && size.y > 0) {
+            pendingSize_ = size;
+            if (selected_ >= 0) {
+                SdfObject& object = objects_[size_t(selected_)];
+                const glm::mat4 view = glm::lookAt(camera_.eye(), camera_.center(), kShaderWorldUp);
+                const glm::mat4 projection = glm::perspective(
+                    glm::radians(kShaderFovYDeg), float(size_.x) / float(size_.y), 0.01f, 1000.f);
+                const glm::mat4 before = object.model;
+                if (ui::gizmo(view, projection, object.model, gizmoOp_, gizmoSpace_,
+                              snapEnabled_ ? snapValues() : nullptr, selected_)) {
+                    // A collapsed axis has no inverse; keep the last usable transform.
+                    if (std::abs(glm::determinant(object.model)) < 1e-9f) object.model = before;
+                    update_ = true;
+                }
+            }
+        }
+        ui::endSceneViewport();
     }
 
     void onUpdate(float dt, const platform::InputState& input) override {
@@ -134,9 +211,11 @@ public:
         frame_.set<glm::vec3>("cameraDirection", glm::normalize(camera_.center() - camera_.eye()));
         frame_.set<int>("frameCounter", iteration_);
         frame_.set<bool>("update", update_);
+        frame_.set<int>("objectCount", int(objects_.size()));
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
         device_->writeBuffer(*frameBuffer_, 0, frame);
+        uploadObjects();
 
         auto encoder = device_->createCommandEncoder();
         {
@@ -165,6 +244,71 @@ public:
     }
 
 private:
+    /// Object list and gizmo settings. Clicking the selected object again deselects it.
+    void objectsPanel() {
+        ui::placeNextWindow({10, 430}, {310, 210});
+        if (ImGui::Begin("Objects")) {
+            const float rows = 5.5f;
+            if (ImGui::BeginListBox("##objects",
+                                    ImVec2(-1, rows * ImGui::GetTextLineHeightWithSpacing()))) {
+                for (int i = 0; i < int(objects_.size()); ++i) {
+                    ImGui::PushID(i);
+                    if (ImGui::Selectable(objects_[size_t(i)].name.c_str(), selected_ == i))
+                        selected_ = selected_ == i ? -1 : i;
+                    ImGui::PopID();
+                }
+                ImGui::EndListBox();
+            }
+            auto opButton = [&](const char* label, ui::GizmoOp op) {
+                if (ImGui::RadioButton(label, gizmoOp_ == op)) gizmoOp_ = op;
+            };
+            opButton("Move", ui::GizmoOp::Translate);
+            ImGui::SameLine();
+            opButton("Rotate", ui::GizmoOp::Rotate);
+            ImGui::SameLine();
+            opButton("Scale", ui::GizmoOp::Scale);
+            ImGui::SameLine();
+            opButton("All", ui::GizmoOp::Universal);
+            bool local = gizmoSpace_ == ui::GizmoSpace::Local;
+            if (ImGui::Checkbox("Local space", &local))
+                gizmoSpace_ = local ? ui::GizmoSpace::Local : ui::GizmoSpace::World;
+            ImGui::SameLine();
+            ImGui::Checkbox("Snap", &snapEnabled_);
+            ImGui::BeginDisabled(selected_ < 0);
+            if (ImGui::Button("Reset transform")) {
+                SdfObject& object = objects_[size_t(selected_)];
+                object.model = object.initialModel;
+                update_ = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("Reset scene")) {
+                for (auto& object : objects_) object.model = object.initialModel;
+                update_ = true;
+            }
+        }
+        ImGui::End();
+    }
+
+    /// Degrees for rotation, scene units / scale factor steps otherwise.
+    const float* snapValues() {
+        snap_ = glm::vec3(gizmoOp_ == ui::GizmoOp::Rotate ? 15.f : 0.25f);
+        return glm::value_ptr(snap_);
+    }
+
+    void uploadObjects() {
+        std::vector<GpuSdfObject> gpu;
+        gpu.reserve(objects_.size());
+        for (const auto& o : objects_) {
+            const float minScale = std::min({glm::length(glm::vec3(o.model[0])),
+                                             glm::length(glm::vec3(o.model[1])),
+                                             glm::length(glm::vec3(o.model[2]))});
+            gpu.push_back({glm::inverse(o.model), o.params, int32_t(o.type), o.material,
+                           minScale, 0.f});
+        }
+        device_->writeBuffer(*objectsBuffer_, 0, std::as_bytes(std::span(gpu)));
+    }
+
     float time_() const {
         return std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count();
     }
@@ -192,7 +336,8 @@ private:
         compute.layout = computeLayout_.get();
         compute.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
                            {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
-                           {kImage, image_.get(), 0, 0}};
+                           {kImage, image_.get(), 0, 0},
+                           {kObjects, objectsBuffer_.get(), 0, 0}};
         computeGroup_ = device_->createBindGroup(compute);
         rhi::BindGroupDesc render;
         render.layout = renderLayout_.get();
@@ -274,10 +419,17 @@ private:
     bool useOrbit_ = true;
     showcase::CameraPanel cameraPanel_;
 
+    std::vector<SdfObject> objects_ = defaultScene();
+    int selected_ = -1;
+    ui::GizmoOp gizmoOp_ = ui::GizmoOp::Translate;
+    ui::GizmoSpace gizmoSpace_ = ui::GizmoSpace::World;
+    bool snapEnabled_ = false;
+    glm::vec3 snap_{0.25f};
+
     std::unique_ptr<rhi::BindGroupLayout> computeLayout_, renderLayout_;
     std::unique_ptr<shader::ReloadableComputePipeline> calculate_;
     std::unique_ptr<shader::ReloadableRenderPipeline> render_;
-    std::unique_ptr<rhi::Buffer> paramsBuffer_, frameBuffer_, image_;
+    std::unique_ptr<rhi::Buffer> paramsBuffer_, frameBuffer_, image_, objectsBuffer_;
     std::unique_ptr<rhi::BindGroup> computeGroup_, renderGroup_;
 
     std::unique_ptr<rhi::Texture> color_;

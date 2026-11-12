@@ -2,6 +2,7 @@
 // Include after `#version 450` and `#extension GL_GOOGLE_include_directive : require`.
 //
 // Bindings: 0 PathTracerParams (PropertySystem)   1 FrameBlock   2 accumulation image
+//           3 scene objects (compute only, declared in pathtracer.comp)
 // The image is row-major: index = y * width + x.
 
 #ifdef PT_READ_ONLY
@@ -31,6 +32,7 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     vec3 cameraPosition;
     vec3 cameraDirection;
     uint update; // camera changed or reset: redraw the preview
+    int objectCount; // entries used in the compute pass's SceneObjects buffer (binding 3)
 };
 
 layout(std430, set = 0, binding = 2) PT_BUFFER ImageBuffer {
