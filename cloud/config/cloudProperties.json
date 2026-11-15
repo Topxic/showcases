@@ -1,6 +1,6 @@
 [
     {
-        "default": 6.5,
+        "default": 7.0,
         "max": 10.0,
         "min": 0.0,
         "name": "absorption",
@@ -8,7 +8,7 @@
         "type": "float"
     },
     {
-        "default": 0.33,
+        "default": 0.4,
         "max": 1.0,
         "min": 0.0,
         "name": "border",
@@ -16,7 +16,7 @@
         "type": "float"
     },
     {
-        "default": 0.8999999761581421,
+        "default": 0.6,
         "max": 1.0,
         "min": -1.0,
         "name": "henyeyGreen_G",
@@ -24,7 +24,7 @@
         "type": "float"
     },
     {
-        "default": 0.800000011920929,
+        "default": 0.2,
         "max": 1.0,
         "min": 0.0,
         "name": "henyeyGreen_K",
@@ -32,58 +32,42 @@
         "type": "float"
     },
     {
-        "default": 30.0,
-        "max": 50.0,
-        "min": 0.0,
-        "name": "lightIntensity",
+        "default": 100.0,
+        "max": 200.0,
+        "min": 1.0,
+        "name": "raymarchMaxDist",
         "role": "default",
         "type": "float"
     },
     {
-        "default": [
-            0.0,
-            0.0,
-            1.5
-        ],
-        "max": 3.0,
-        "min": -3.0,
-        "name": "lightPosition",
+        "default": 512,
+        "max": 1024.0,
+        "min": 16.0,
+        "name": "raymarchMaxSteps",
         "role": "default",
-        "type": "vec3"
+        "type": "int"
     },
     {
-        "default": true,
-        "max": "n/a",
-        "min": "n/a",
-        "name": "animateLight",
-        "role": "checkbox",
-        "type": "bool"
-    },
-    {
-        "default": [
-            1.0,
-            1.0,
-            1.0
-        ],
-        "max": 1.0,
-        "min": 0.0,
-        "name": "lightColor",
-        "role": "color",
-        "type": "vec3"
-    },
-    {
-        "default": 1.0,
-        "max": 10.0,
-        "min": 0.0,
-        "name": "exposure",
+        "default": 0.05,
+        "max": 0.5,
+        "min": 0.005,
+        "name": "volumeStepSize",
         "role": "default",
         "type": "float"
     },
     {
-        "default": 2.200000047683716,
-        "max": 5.0,
-        "min": 0.10000000149011612,
-        "name": "gamma",
+        "default": 1.1,
+        "max": 2.5,
+        "min": 1.0,
+        "name": "volumeStepGrowth",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.01,
+        "max": 0.5,
+        "min": 0.0,
+        "name": "volumeEarlyExitAlpha",
         "role": "default",
         "type": "float"
     },

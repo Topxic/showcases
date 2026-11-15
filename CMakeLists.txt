@@ -13,9 +13,11 @@ set(PLR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PLR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(${PLR_ENGINE_DIR} plr-engine)
 
+find_package(nlohmann_json REQUIRED) # PropertyDefaults.h writes the preset files
+
 add_library(showcase_common INTERFACE)
 target_include_directories(showcase_common INTERFACE common)
-target_link_libraries(showcase_common INTERFACE plr::plr)
+target_link_libraries(showcase_common INTERFACE plr::plr nlohmann_json::nlohmann_json)
 if(MSVC)
     target_compile_options(showcase_common INTERFACE /W4)
 else()

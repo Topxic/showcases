@@ -146,7 +146,7 @@ public:
     void onGui() override {
         showcase::fpsPanel(dt_);
         ui::propertyPanel("Smoke params", properties_, {10, 170}, {310, 470});
-        cameraPanel_.show(camera_);
+        if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
     }

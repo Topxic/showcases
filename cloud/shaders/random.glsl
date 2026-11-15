@@ -17,4 +17,10 @@ float toFloat(uint h) {
     return float(h >> 8u) * (1.0 / 16777216.0); // 24 bits = exact float mantissa
 }
 
+vec3 rand3(uint seed, uint i) {
+    return vec3(toFloat(hash(seed, i, 0u)),
+                toFloat(hash(seed, i, 1u)),
+                toFloat(hash(seed, i, 2u)));
+}
+
 #endif // RANDOM_GLSL

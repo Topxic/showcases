@@ -6,7 +6,7 @@
 // ray marcher, so the 2D slice shows how the volume texture scrolls through the cloud.
 // Repeat-tiled `tiles` times across the image to make seams visible.
 
-layout(std140, set = 0, binding = 5) uniform PreviewBlock {
+layout(std140, set = 0, binding = 6) uniform PreviewBlock {
     int mode; // 0 worley, 1 fbm, 2 worley + fbm (as used by the cloud)
     float tiles;
     float slice; // z position of the slice inside the cloud cube

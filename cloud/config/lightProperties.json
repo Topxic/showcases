@@ -1,0 +1,146 @@
+[
+    {
+        "default": 0.1,
+        "max": 2.0,
+        "min": 0.0,
+        "name": "ambientIntensity",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": [
+            0.490196,
+            0.582619,
+            1.0
+        ],
+        "max": 1.0,
+        "min": 0.0,
+        "name": "ambientColor",
+        "role": "color",
+        "type": "vec3"
+    },
+    {
+        "default": 50.0,
+        "max": 50.0,
+        "min": 0.0,
+        "name": "pointLightIntensity",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": [
+            1.0,
+            0.764706,
+            0.0
+        ],
+        "max": 1.0,
+        "min": 0.0,
+        "name": "pointLightColor",
+        "role": "color",
+        "type": "vec3"
+    },
+    {
+        "default": [
+            0.0,
+            0.0,
+            1.5
+        ],
+        "max": 3.0,
+        "min": -3.0,
+        "name": "pointLightPosition",
+        "role": "default",
+        "type": "vec3"
+    },
+    {
+        "default": true,
+        "max": "n/a",
+        "min": "n/a",
+        "name": "pointLightAnimate",
+        "role": "checkbox",
+        "type": "bool"
+    },
+    {
+        "default": 5.0,
+        "max": 5.0,
+        "min": 0.0,
+        "name": "directionalLightIntensity",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": [
+            0.808824,
+            0.910035,
+            1.0
+        ],
+        "max": 1.0,
+        "min": 0.0,
+        "name": "directionalLightColor",
+        "role": "color",
+        "type": "vec3"
+    },
+    {
+        "default": 1.711,
+        "max": 360.0,
+        "min": 0.0,
+        "name": "directionalLightAzimuth",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 10.684,
+        "max": 90.0,
+        "min": -90.0,
+        "name": "directionalLightPitch",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 5,
+        "max": 16.0,
+        "min": 1.0,
+        "name": "lightMaxSteps",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 0.1,
+        "max": 0.5,
+        "min": 0.005,
+        "name": "lightStepSize",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 1.2,
+        "max": 3.0,
+        "min": 1.0,
+        "name": "lightStepGrowth",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 0.001,
+        "max": 0.2,
+        "min": 0.0,
+        "name": "lightEarlyExitAlpha",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 1.0,
+        "max": 10.0,
+        "min": 0.0,
+        "name": "exposure",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 2.2,
+        "max": 5.0,
+        "min": 0.1,
+        "name": "gamma",
+        "role": "default",
+        "type": "float"
+    }
+]

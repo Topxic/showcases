@@ -6,22 +6,24 @@
 // Bindings:
 //   0: CloudParams (PropertySystem)
 //   1: FrameBlock (camera, time)
-//   2: worley
-//   3: fbm
+//   2: LightParams (PropertySystem)
+//   3: worley
+//   4: fbm
+//   5: noise sampler
 
 layout(std140, set = 0, binding = 0) uniform CloudParams {
     float absorption;
     float border;
     float henyeyGreen_G;
     float henyeyGreen_K;
+    // Primary ray march
+    float raymarchMaxDist;
+    int raymarchMaxSteps;
+    float volumeStepSize;
+    float volumeStepGrowth;
+    float volumeEarlyExitAlpha;
     uint showFBM;
     uint showWorley;
-    uint animateLight;
-    float exposure;
-    float gamma;
-    float lightIntensity;
-    vec3 lightPosition;
-    vec3 lightColor;
 };
 
 layout(std140, set = 0, binding = 1) uniform FrameBlock {
@@ -33,9 +35,33 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     uint frameCounter;
 };
 
-layout(set = 0, binding = 2) uniform texture3D worleyTex;
-layout(set = 0, binding = 3) uniform texture3D fbmTex;
-layout(set = 0, binding = 4) uniform sampler noiseSampler;
+layout(std140, set = 0, binding = 2) uniform LightParams {
+    // Ambient light
+    float ambientIntensity;
+    vec3 ambientColor;
+    // Point light
+    float pointLightIntensity;
+    vec3 pointLightColor;
+    vec3 pointLightPosition;
+    uint pointLightAnimate;
+    // Directional light, angles in degrees: azimuth around +Z from +X, pitch = elevation above the horizon
+    float directionalLightIntensity;
+    vec3 directionalLightColor;
+    float directionalLightAzimuth;
+    float directionalLightPitch;
+    // Shadow ray march towards the lights
+    int lightMaxSteps;
+    float lightStepSize;
+    float lightStepGrowth;
+    float lightEarlyExitAlpha;
+    // Tone mapping
+    float exposure;
+    float gamma;
+};
+
+layout(set = 0, binding = 3) uniform texture3D worleyTex;
+layout(set = 0, binding = 4) uniform texture3D fbmTex;
+layout(set = 0, binding = 5) uniform sampler noiseSampler;
 
 const vec3 wind1 = vec3(0.06, 0.0, 0.02);
 const vec3 wind2 = vec3(0.12, 0.0, -0.08);

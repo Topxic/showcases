@@ -1,8 +1,8 @@
 [
     {
-        "default": 5,
-        "max": 10,
-        "min": 1,
+        "default": 4,
+        "max": 10.0,
+        "min": 1.0,
         "name": "resolution",
         "role": "default",
         "type": "int"
@@ -16,7 +16,7 @@
         "type": "float"
     },
     {
-        "default": 0.23,
+        "default": 0.331,
         "max": 1.0,
         "min": 0.0,
         "name": "c2",
@@ -24,7 +24,7 @@
         "type": "float"
     },
     {
-        "default": 0.16,
+        "default": 0.253,
         "max": 1.0,
         "min": 0.0,
         "name": "c3",
@@ -40,9 +40,9 @@
         "type": "float"
     },
     {
-        "default": 8,
-        "max": 16,
-        "min": 1,
+        "default": 6,
+        "max": 16.0,
+        "min": 1.0,
         "name": "octaveCount",
         "role": "default",
         "type": "int"
@@ -57,16 +57,16 @@
     },
     {
         "default": 2,
-        "max": 20,
-        "min": 1,
+        "max": 20.0,
+        "min": 1.0,
         "name": "lacunarity",
         "role": "default",
         "type": "int"
     },
     {
-        "default": 16.0,
+        "default": 9.0,
         "max": 100.0,
-        "min": 0.009999999776482582,
+        "min": 0.01,
         "name": "scale",
         "role": "default",
         "type": "float"

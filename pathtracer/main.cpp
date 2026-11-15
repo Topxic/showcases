@@ -143,7 +143,7 @@ public:
     void onGui() override {
         showcase::fpsPanel(dt_);
         ui::propertyPanel("Pathtracer params", properties_, {10, 170}, {310, 250});
-        cameraPanel_.show(camera_);
+        if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         objectsPanel();
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);

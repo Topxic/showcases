@@ -6,36 +6,24 @@
 #include "random.glsl"
 
 #define RAYMARCHING_MIN_DIST 1e-3
-#define RAYMARCHING_MAX_DIST 4e+1
-#define RAYMARCHING_MAX_STEPS 256
-
-#define VOLUME_EARLY_EXIT_ALPHA 1e-2
-#define VOLUME_STEP_SIZE 0.03
-
-#define LIGHT_MAX_STEPS 5
-#define LIGHT_STEP_SIZE 0.05
-#define LIGHT_STEP_GROWTH 1.5
-#define LIGHT_EARLY_EXIT_ALPHA 1e-2
-#define AMBIENT_STRENGTH 0.2
+// Point light
 #define LIGHT_SPHERE_RADIUS 0.1
 #define LIGHT_ANIMATION_SPEED 0.01
-#define LIGHT_RIBBON_SIZE vec3(2.5, 1.5, 0.5)
+#define LIGHT_RIBBON_SIZE vec3(3.0, 3.0, 1.0)
+// Directional light
+#define DIRECTIONAL_SHADOW_DIST 1e+1
 
 layout(location = 0) in vec2 tc;
 layout(location = 0) out vec4 fragColor;
 
 float map(vec3 p) {
-    const vec3 spacing = vec3(5.0, 5.0, 0.0);
-    vec3 q = p - spacing * round(p / spacing);
-
-    float box = sdBox(q, vec3(1.0));
-    float sphere = sdSphere(q, 1.0);
-    return mix(sphere, box, 0.5 + 0.5 * sin(0.02 * frameCounter));
+    float d = sdEllipsoid(p, vec3(5, 5, 1));
+    return d;
 }
 
 vec3 currentLightPosition() {
-    if (animateLight == 0u) {
-        return lightPosition;
+    if (pointLightAnimate == 0u) {
+        return pointLightPosition;
     }
     float s = LIGHT_ANIMATION_SPEED * float(frameCounter);
     return LIGHT_RIBBON_SIZE * vec3(sin(s), sin(2.0 * s), cos(s));
@@ -84,22 +72,31 @@ float marchStep(vec3 ro, vec3 rd, inout float t, float volStep, out float segLen
 float lightTransmittance(vec3 p, vec3 L, float maxDist, float jitter) {
     float t = 0.0;
     // Jitter the whole step sequence to prevent banding
-    float stepSize = LIGHT_STEP_SIZE * (0.75 + 0.5 * jitter);
+    float stepSize = lightStepSize * (0.75 + 0.5 * jitter);
     float opticalDepth = 0.0;
 
-    for (uint j = 0u; j < LIGHT_MAX_STEPS && t < maxDist; ++j) {
+    for (int j = 0; j < lightMaxSteps && t < maxDist; ++j) {
         float segLen;
         // Don't integrate past the light source
         float density = marchStep(p, L, t, min(stepSize, maxDist - t), segLen);
         opticalDepth += density * segLen;
 
-        if (beersLaw(opticalDepth) < LIGHT_EARLY_EXIT_ALPHA) {
+        if (beersLaw(opticalDepth) < lightEarlyExitAlpha) {
             break;
         }
-        stepSize *= LIGHT_STEP_GROWTH;
+        stepSize *= lightStepGrowth;
     }
 
     return beersLaw(opticalDepth);
+}
+
+// Include backwards scattering component
+float phaseFunction(vec3 rayDir, vec3 L) {
+    float theta = acos(clamp(dot(rayDir, L), -1.0, 1.0));
+    return mix(
+        henyeyGreenstein(theta, henyeyGreen_G),
+        henyeyGreenstein(theta, -henyeyGreen_G),
+        henyeyGreen_K);
 }
 
 vec3 inScatteredLight(vec3 p, vec3 rayDir, vec3 lightPos, uint seed) {
@@ -108,17 +105,28 @@ vec3 inScatteredLight(vec3 p, vec3 rayDir, vec3 lightPos, uint seed) {
     vec3 L = toLight / lightDist;
 
     float shadow = lightTransmittance(p, L, lightDist, toFloat(hash(seed, 1u)));
-
-    float theta = acos(clamp(dot(rayDir, L), -1.0, 1.0));
-    // Include backwards scattering component
-    float phase = mix(
-        henyeyGreenstein(theta, henyeyGreen_G),
-        henyeyGreenstein(theta, -henyeyGreen_G),
-        henyeyGreen_K);
+    float phase = phaseFunction(rayDir, L);
 
     // Falloff clamped at the light sphere: samples right next to the light would blow up otherwise
     float falloffDist = max(lightDist, LIGHT_SPHERE_RADIUS);
-    return lightIntensity * lightColor * shadow * phase / (falloffDist * falloffDist);
+    return pointLightIntensity * pointLightColor * shadow * phase / (falloffDist * falloffDist);
+}
+
+// Unit vector pointing towards the directional light
+vec3 directionalLightDir() {
+    float azimuth = radians(directionalLightAzimuth);
+    float pitch = radians(directionalLightPitch);
+    return vec3(cos(pitch) * cos(azimuth), cos(pitch) * sin(azimuth), sin(pitch));
+}
+
+vec3 inScatteredDirectionalLight(vec3 p, vec3 rayDir, uint seed) {
+    if (directionalLightIntensity <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 L = directionalLightDir();
+    float shadow = lightTransmittance(p, L, DIRECTIONAL_SHADOW_DIST, toFloat(hash(seed, 2u)));
+    float phase = phaseFunction(rayDir, L);
+    return directionalLightIntensity * directionalLightColor * shadow * phase;
 }
 
 vec3 background(vec3 dir) {
@@ -164,23 +172,26 @@ void main() {
     float transmittance = 1.0;
     // Premultiplied by the cloud's opacity
     vec3 cloudColor = vec3(0.0);
-    vec3 ambient = AMBIENT_STRENGTH * background(vec3(0.0, 0.0, 1.0));
+    vec3 ambient = ambientIntensity * ambientColor;
 
     vec3 lightPos = currentLightPosition();
 
     // The light sphere is an opaque surface: march only up to it
     float tLight = intersectSphere(cameraEye, rayDir, lightPos, LIGHT_SPHERE_RADIUS);
     bool lightHit = tLight >= 0.0;
-    float tMax = lightHit ? min(tLight, RAYMARCHING_MAX_DIST) : RAYMARCHING_MAX_DIST;
+    float tMax = lightHit ? min(tLight, raymarchMaxDist) : raymarchMaxDist;
 
-    for (uint i = 0u; i < RAYMARCHING_MAX_STEPS; ++i) {
-        if (t > tMax || transmittance < VOLUME_EARLY_EXIT_ALPHA) {
+    // Grows with every sample inside the cloud: fine detail up front, cheaper steps deeper in
+    float volumeStep = volumeStepSize;
+
+    for (int i = 0; i < raymarchMaxSteps; ++i) {
+        if (t > tMax || transmittance < volumeEarlyExitAlpha) {
             break;
         }
 
-        uint stepSeed = hash(seed, i);
+        uint stepSeed = hash(seed, uint(i));
         // Randomly jitter stepsize to prevent banding
-        float stepSize = VOLUME_STEP_SIZE * (0.75 + 0.5 * toFloat(stepSeed));
+        float stepSize = volumeStep * (0.75 + 0.5 * toFloat(stepSeed));
         vec3 rayPos = cameraEye + rayDir * t;
 
         float segLen;
@@ -189,16 +200,19 @@ void main() {
         if (density <= 0.0) {
             continue;
         }
+        volumeStep *= volumeStepGrowth;
 
         float stepTransmittance = beersLaw(density * segLen);
-        vec3 light = inScatteredLight(rayPos, rayDir, lightPos, stepSeed) + ambient;
+        vec3 light = inScatteredLight(rayPos, rayDir, lightPos, stepSeed)
+                   + inScatteredDirectionalLight(rayPos, rayDir, stepSeed)
+                   + ambient;
         cloudColor += transmittance * (1.0 - stepTransmittance) * light;
         transmittance *= stepTransmittance;
     }
 
     float alpha = 1.0 - transmittance;
     // Whatever is behind the clouds: the light sphere or the sky
-    vec3 behind = lightHit ? lightColor : background(rayDir);
+    vec3 behind = lightHit ? pointLightColor : background(rayDir);
     vec3 color = transmittance * behind;
     if (alpha > 0.0) {
         color += alpha * toneMapper(cloudColor / alpha);

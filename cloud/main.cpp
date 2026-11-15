@@ -2,6 +2,7 @@
 // (Worley + FBM, generated on the GPU), Beer-powder absorption and Henyey-Greenstein scattering.
 #include "CameraPanel.h"
 #include "Panels.h"
+#include "PropertyDefaults.h"
 
 #include "plr/core/Camera.h"
 #include "plr/core/Controls.h"
@@ -29,7 +30,14 @@ constexpr uint32_t kGroupSize = 4; // matches local_size in noiseHeader.glsl
 // Noise generation bindings (noiseHeader.glsl)
 enum NoiseBinding : uint32_t { kNoiseParams = 0, kRaw = 1, kStats = 2, kOutput = 3 };
 // Render bindings (cloud.glsl)
-enum RenderBinding : uint32_t { kCloudParams = 0, kFrame = 1, kWorley = 2, kFbm = 3, kSampler = 4, kPreview = 5 };
+enum RenderBinding : uint32_t {
+    kCloudParams = 0, kFrame = 1, kLightParams = 2, kWorley = 3, kFbm = 4, kSampler = 5, kPreview = 6
+};
+
+constexpr const char* kCloudConfig = SHOWCASE_DIR "/config/cloudProperties.json";
+constexpr const char* kLightConfig = SHOWCASE_DIR "/config/lightProperties.json";
+constexpr const char* kNoiseConfig = SHOWCASE_DIR "/config/noiseProperties.json";
+constexpr const char* kCameraConfig = SHOWCASE_DIR "/config/cameraProperties.json";
 
 constexpr uint32_t kPreviewSize = 256;
 constexpr int kPreviewCount = 3; // worley, fbm, worley + fbm
@@ -50,11 +58,14 @@ class CloudApp final : public platform::App {
 public:
     void onInit(rhi::Device& device) override {
         device_ = &device;
-        properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/cloudProperties.json");
-        noiseProps_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/noiseProperties.json");
+        cloudProps_ = core::PropertySystem::fromJsonFile(kCloudConfig);
+        lightProps_ = core::PropertySystem::fromJsonFile(kLightConfig);
+        noiseProps_ = core::PropertySystem::fromJsonFile(kNoiseConfig);
+        cameraPanel_.applyDefaults(camera_, orbit_, free_);
         // Fresh noise every launch; not exposed in the GUI.
         const int seed = int(uint32_t(std::chrono::system_clock::now().time_since_epoch().count()) & 0x7fffffffu);
         noiseProps_.add({"seed", seed, seed, {}, {}});
+        // Shader-only uniforms, filled from the camera every frame; never shown in the GUI.
         frame_ = core::PropertySystem(std::vector<core::Property>{
             {"cameraEye", glm::vec3(0), glm::vec3(0), {}, {}},
             {"cameraCenter", glm::vec3(0), glm::vec3(0), {}, {}},
@@ -77,6 +88,7 @@ public:
         renderLayout_ = device.createBindGroupLayout(
             {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kFrame, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kLightParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kWorley, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kSampler, rhi::BindingType::Sampler, S::Fragment, false}}});
@@ -84,6 +96,7 @@ public:
         previewLayout_ = device.createBindGroupLayout(
             {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kFrame, rhi::BindingType::UniformBuffer, S::Fragment, false},
+              {kLightParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kWorley, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kSampler, rhi::BindingType::Sampler, S::Fragment, false},
@@ -122,16 +135,18 @@ public:
         for (const auto& b : worleyGen_->blocks())
             if (b.set == 0 && b.binding == kNoiseParams) noiseBlock_ = b;
         for (const auto& b : render_->fragmentBlocks()) {
-            if (b.set == 0 && b.binding == kCloudParams) paramsBlock_ = b;
+            if (b.set == 0 && b.binding == kCloudParams) cloudParamsBlock_ = b;
             if (b.set == 0 && b.binding == kFrame) frameBlock_ = b;
+            if (b.set == 0 && b.binding == kLightParams) lightParamsBlock_ = b;
         }
-        if (!noiseBlock_.size || !paramsBlock_.size || !frameBlock_.size)
+        if (!noiseBlock_.size || !cloudParamsBlock_.size || !frameBlock_.size || !lightParamsBlock_.size)
             throw std::runtime_error("cloud uniform blocks not found");
 
         noiseParamsBuffer_ = uniform(noiseBlock_.size, "noise params");
         statsBuffer_ = device.createBuffer(
             {5 * sizeof(uint32_t), rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst, "noise stats"});
-        paramsBuffer_ = uniform(paramsBlock_.size, "cloud params");
+        cloudParamsBuffer_ = uniform(cloudParamsBlock_.size, "cloud params");
+        lightParamsBuffer_ = uniform(lightParamsBlock_.size, "light params");
         frameBuffer_ = uniform(frameBlock_.size, "frame");
 
         rhi::SamplerDesc sd; // tileable noise: repeat in all directions
@@ -145,8 +160,9 @@ public:
 
     void onGui() override {
         showcase::fpsPanel(dt_);
-        ui::propertyPanel("Cloud params", properties_, {10, 170}, {310, 470});
-        cameraPanel_.show(camera_);
+        configPanel("Cloud params", cloudProps_, kCloudConfig, {10, 170});
+        configPanel("Light params", lightProps_, kLightConfig, {320, 170});
+        if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         noisePreviewPanel();
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
@@ -181,10 +197,15 @@ public:
     }
 
     void onRender() override {
-        // Parameters in the layouts the shaders report
-        std::vector<std::byte> params(paramsBlock_.size);
-        for (const auto& p : properties_.writeToBlock(paramsBlock_, params)) warnOnce(p);
-        device_->writeBuffer(*paramsBuffer_, 0, params);
+        // Write Cloud uniforms
+        std::vector<std::byte> cloudParams(cloudParamsBlock_.size);
+        for (const auto& p : cloudProps_.writeToBlock(cloudParamsBlock_, cloudParams)) warnOnce(p);
+        device_->writeBuffer(*cloudParamsBuffer_, 0, cloudParams);
+
+        // Write light uniforms
+        std::vector<std::byte> lightParams(lightParamsBlock_.size);
+        for (const auto& p : lightProps_.writeToBlock(lightParamsBlock_, lightParams)) warnOnce(p);
+        device_->writeBuffer(*lightParamsBuffer_, 0, lightParams);
 
         frame_.set<glm::vec3>("cameraEye", camera_.eye());
         frame_.set<glm::vec3>("cameraCenter", camera_.center());
@@ -275,6 +296,19 @@ private:
         }
         ImGui::Separator();
         if (ImGui::Button("Reset to defaults")) noiseProps_.reset();
+        ImGui::SameLine();
+        showcase::overrideDefaultsButton(noiseProps_, kNoiseConfig, {"seed"}); // seed is per launch
+    }
+
+    /// Property panel plus an "Override Defaults" button that writes the values back to `path`.
+    void configPanel(const char* title, core::PropertySystem& props, const char* path, glm::vec2 pos) {
+        ui::propertyPanel(title, props, pos, {310, 470});
+        // Begin() on an existing title appends to that window, below "Reset to defaults".
+        if (ImGui::Begin(title)) {
+            ImGui::SameLine();
+            showcase::overrideDefaultsButton(props, path);
+        }
+        ImGui::End();
     }
 
     void renderPreviews() {
@@ -282,8 +316,9 @@ private:
             for (int i = 0; i < kPreviewCount; ++i) {
                 rhi::BindGroupDesc bg;
                 bg.layout = previewLayout_.get();
-                bg.entries = {{kCloudParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+                bg.entries = {{kCloudParams, cloudParamsBuffer_.get(), 0, cloudParamsBlock_.alignedSize()},
                               {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                              {kLightParams, lightParamsBuffer_.get(), 0, lightParamsBlock_.alignedSize()},
                               {kWorley, nullptr, 0, 0, worley_.texture.get()},
                               {kFbm, nullptr, 0, 0, fbm_.texture.get()},
                               {kSampler, nullptr, 0, 0, nullptr, sampler_.get()},
@@ -360,8 +395,9 @@ private:
         if (!worley_.texture || !fbm_.texture) return; // both exist after the first generation
         rhi::BindGroupDesc bg;
         bg.layout = renderLayout_.get();
-        bg.entries = {{kCloudParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+        bg.entries = {{kCloudParams, cloudParamsBuffer_.get(), 0, cloudParamsBlock_.alignedSize()},
                       {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                      {kLightParams, lightParamsBuffer_.get(), 0, lightParamsBlock_.alignedSize()},
                       {kWorley, nullptr, 0, 0, worley_.texture.get()},
                       {kFbm, nullptr, 0, 0, fbm_.texture.get()},
                       {kSampler, nullptr, 0, 0, nullptr, sampler_.get()}};
@@ -388,19 +424,20 @@ private:
     }
 
     rhi::Device* device_ = nullptr;
-    core::PropertySystem properties_, noiseProps_, frame_;
-    shader::BlockInfo noiseBlock_, paramsBlock_, frameBlock_;
+    core::PropertySystem cloudProps_, lightProps_, noiseProps_, frame_;
+    shader::BlockInfo noiseBlock_, cloudParamsBlock_, lightParamsBlock_, frameBlock_;
 
-    core::PerspectiveCamera camera_{{3, 2.8, 0.5}, {0, 0, 0.2}};
+    core::PerspectiveCamera camera_{{3, 2.8, 0.5}, {0, 0, 0}}; // replaced by kCameraConfig in onInit
     core::OrbitalControls orbit_{0.005f, 0.1f, {0, 0, 0}};
     core::FreeControls free_{0.005f, 0.5f};
     bool useOrbit_ = true;
-    showcase::CameraPanel cameraPanel_;
+    showcase::CameraPanel cameraPanel_{kCameraConfig};
 
     std::unique_ptr<rhi::BindGroupLayout> noiseLayout_, renderLayout_;
     std::unique_ptr<shader::ReloadableComputePipeline> worleyGen_, fbmGen_, normalize_;
     std::unique_ptr<shader::ReloadableRenderPipeline> render_;
-    std::unique_ptr<rhi::Buffer> noiseParamsBuffer_, statsBuffer_, paramsBuffer_, frameBuffer_;
+    std::unique_ptr<rhi::Buffer> noiseParamsBuffer_, statsBuffer_, cloudParamsBuffer_, lightParamsBuffer_,
+        frameBuffer_;
     std::unique_ptr<rhi::Sampler> sampler_;
     NoiseTexture worley_, fbm_;
     std::unique_ptr<rhi::BindGroup> renderBindGroup_;

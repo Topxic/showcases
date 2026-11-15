@@ -1,0 +1,46 @@
+[
+    {
+        "default": [
+            -5.214,
+            2.9553,
+            0.699845
+        ],
+        "max": "n/a",
+        "min": "n/a",
+        "name": "cameraEye",
+        "role": "default",
+        "type": "vec3"
+    },
+    {
+        "default": [
+            0.0,
+            0.0,
+            0.0
+        ],
+        "max": "n/a",
+        "min": "n/a",
+        "name": "cameraCenter",
+        "role": "default",
+        "type": "vec3"
+    },
+    {
+        "default": [
+            0.0,
+            0.0,
+            1.0
+        ],
+        "max": "n/a",
+        "min": "n/a",
+        "name": "cameraUp",
+        "role": "default",
+        "type": "vec3"
+    },
+    {
+        "default": 60.0,
+        "max": 180.0,
+        "min": 1.0,
+        "name": "cameraFovDeg",
+        "role": "default",
+        "type": "float"
+    }
+]
