@@ -14,7 +14,7 @@
 layout(std140, set = 0, binding = 0) uniform PathTracerParams {
     int maximalRayMarchingSteps;
     float maximalRayMarchingDistance;
-    int numberOfBounces;
+    int maxBounces;
 
     uint withAntiAliasing;
     int tileSizeExponent;

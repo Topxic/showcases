@@ -10,7 +10,7 @@ struct RayHit {
     float d; // distance to nearest object
     vec3 p; // world position of hit
     vec3 n; // Hit normal
-    int matIdx; // Material index
+    int objIdx; // Index of the hit object in SceneObjects
 };
 
 struct Material {
@@ -26,26 +26,6 @@ struct Material {
 
 #define DIRECTIONAL_LIGHT_DIR vec3(0, -1, 0)
 #define DIRECTIONAL_LIGHT_COLOR vec3(1, 1, 1)
-
-#define RED_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(1, 0, 0))
-#define GREEN_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 1, 0))
-#define BLUE_LIGHT_MATERIAL Material(vec3(1), 1, 0, vec3(0, 0, 1))
-#define WHITE_LIGHT_MATERIAL Material(vec3(1), 0, 0, vec3(5))
-
-#define PLANE_MATERIAL Material(vec3(1), 1, 0, vec3(0.0))
-#define DIFFUSE_MATERIAL Material(vec3(1), 0.5, 0, vec3(0))
-#define GLOSSY_MATERIAL Material(vec3(1, 1, 0), 0, 0, vec3(0.0))
-#define GLASS_MATERIAL Material(vec3(1.0), 0.0, 1.5, vec3(0.0))
-
-const Material materials[8] = Material[] (
-    RED_LIGHT_MATERIAL,
-    GREEN_LIGHT_MATERIAL,
-    BLUE_LIGHT_MATERIAL, 
-    PLANE_MATERIAL, 
-    DIFFUSE_MATERIAL, 
-    GLOSSY_MATERIAL, 
-    GLASS_MATERIAL,
-    WHITE_LIGHT_MATERIAL);
 
 float fresnelSchlick(float cosTheta, float ior) {
     float r0 = (1 - ior) / (1 + ior);
@@ -70,20 +50,22 @@ float planeSDF(vec3 p, vec3 n) {
     return abs(dot(p, n));
 }
 
-// Scene objects, uploaded by the application each frame (moved/rotated/scaled by the gizmo).
-// Each primitive is evaluated in its local frame at invModel * p. Under non-uniform scale the
-// local distance is not a world distance; multiplying by the smallest axis scale (distScale)
-// keeps it a lower bound, so ray marching stays safe.
-#define SDF_PLANE 0        // local XZ plane through the origin
-#define SDF_BOX 1          // half extents params.xyz
-#define SDF_ROUNDED_BOX 2  // half extents params.xyz, corner radius params.w
-#define SDF_SPHERE 3       // radius params.x
+// Scene objects with their materials, uploaded by the application each frame (edited in the
+// scene list, moved/rotated/scaled by the gizmo). Each primitive is evaluated in its local frame
+// at invModel * p. Under non-uniform scale the local distance is not a world distance;
+// multiplying by the smallest axis scale (distScale) keeps it a lower bound, so ray marching
+// stays safe.
+#define SDF_PLANE 0   // local XZ plane through the origin
+#define SDF_CUBE 1    // half extents params.xyz, corner radius params.w
+#define SDF_SPHERE 2  // radius params.x
 
 struct SdfObject {
     mat4 invModel;
     vec4 params;
+    vec4 colorRoughness; // rgb color, a roughness (0 = mirror)
+    vec4 emissionIor;    // rgb emitted radiance, a index of refraction (0 = opaque)
     int type;
-    int material;
+    uint checker;        // darken every other unit square
     float distScale;
     float pad;
 };
@@ -97,9 +79,7 @@ float objectSDF(SdfObject o, vec3 p) {
     float d;
     if (o.type == SDF_PLANE) {
         d = planeSDF(q, vec3(0, 1, 0));
-    } else if (o.type == SDF_BOX) {
-        d = cubeSDF(q, o.params.xyz);
-    } else if (o.type == SDF_ROUNDED_BOX) {
+    } else if (o.type == SDF_CUBE) {
         d = roundedCubeSDF(q, o.params.xyz, o.params.w);
     } else {
         d = sphereSDF(q, o.params.x);
@@ -113,10 +93,15 @@ RayHit map(vec3 p) {
         float dist = objectSDF(objects[i], p);
         if (dist < hit.d) {
             hit.d = dist;
-            hit.matIdx = objects[i].material;
+            hit.objIdx = i;
         }
     }
     return hit;
+}
+
+Material getMaterial(int objIdx) {
+    SdfObject o = objects[objIdx];
+    return Material(o.colorRoughness.rgb, o.colorRoughness.a, o.emissionIor.a, o.emissionIor.rgb);
 }
 
 vec3 getNormal(vec3 p) {
@@ -154,10 +139,9 @@ RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection, bool isInside) {
     return INVALID_RAYHIT;
 }
 
-vec3 brdf(RayHit hit, float cosTheta) {
-    Material mat = materials[hit.matIdx];
+vec3 brdf(RayHit hit, Material mat, float cosTheta) {
     vec3 color = mat.color;
-    if (hit.matIdx == 3) { // plane
+    if (objects[hit.objIdx].checker != 0u) {
         bool even = (int(floor(hit.p.x)) + int(floor(hit.p.z))) % 2 == 0;
         if (even) {
             color *= 0.2;
@@ -186,7 +170,7 @@ struct BRDFSample {
 };
 
 BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
-    Material mat = materials[hit.matIdx];
+    Material mat = getMaterial(hit.objIdx);
     vec3 normal = isInside ? -hit.n : hit.n;
 
     if (mat.ior > 0.0) {
@@ -210,7 +194,7 @@ BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
 
     vec3 outDir = sampleHemisphere(normal, mat.roughness, seed);
     float cosTheta = max(dot(outDir, normal), 0.0);
-    vec3 weight = brdf(hit, cosTheta) * cosTheta / pdf(mat, cosTheta);
+    vec3 weight = brdf(hit, mat, cosTheta) * cosTheta / pdf(mat, cosTheta);
     return BRDFSample(outDir, weight, 1.0);
 }
 
@@ -222,7 +206,7 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
     vec3 throughput = vec3(1.0);
     BRDFSample brdf;
 
-    while (numHits < numberOfBounces && length(throughput) > EPS) {
+    while (numHits < maxBounces && length(throughput) > EPS) {
 
         RayHit hit = rayMarching(rayOrigin, rayDirection, isInside);
         if (!hit.valid) {
@@ -230,7 +214,7 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
             break;
         }
 
-        Material mat = materials[hit.matIdx];
+        Material mat = getMaterial(hit.objIdx);
         radiance += throughput * mat.emission;
 
         brdf = sampleBRDF(hit, rayDirection, hash(numHits, seed), isInside);

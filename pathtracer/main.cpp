@@ -1,9 +1,11 @@
 // SDF path tracer: ray-marched scene (planes, boxes, spheres) with diffuse/glossy reflection,
 // refraction (Schlick Fresnel), depth of field and progressive accumulation. The image resolution
-// follows the scene window and "Save picture" uses asynchronous readback. Objects are selected
-// in the "Objects" panel and moved, rotated and scaled with a transform gizmo in the scene.
+// follows the scene window and "Save picture" uses asynchronous readback. The scene list
+// (config/scene.json) holds spheres, cubes and planes with a material each; objects are selected
+// by clicking them in the scene and moved, rotated and scaled with a transform gizmo.
 #include "CameraPanel.h"
 #include "Panels.h"
+#include "Scene.h"
 
 #include "plr/core/Camera.h"
 #include "plr/core/Controls.h"
@@ -45,45 +47,11 @@ enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3 };
 constexpr float kShaderFovYDeg = 90.f;
 constexpr glm::vec3 kShaderWorldUp{0, 1, 0};
 
-// Must match SDF_* and the material table in pathtracer.comp.
-enum class SdfType : int32_t { Plane = 0, Box = 1, RoundedBox = 2, Sphere = 3 };
-enum Material : int32_t {
-    kRedLight, kGreenLight, kBlueLight, kPlaneMat, kDiffuse, kGlossy, kGlass, kWhiteLight
-};
+constexpr const char* kSceneFile = SHOWCASE_DIR "/config/scene.json";
 
-struct SdfObject {
-    std::string name;
-    SdfType type;
-    glm::vec4 params; // see SdfObject in pathtracer.comp
-    int32_t material;
-    glm::mat4 initialModel;
-    glm::mat4 model = initialModel;
-};
-
-// std430 layout of SdfObject in pathtracer.comp.
-struct GpuSdfObject {
-    glm::mat4 invModel;
-    glm::vec4 params;
-    int32_t type;
-    int32_t material;
-    float distScale;
-    float pad;
-};
-static_assert(sizeof(GpuSdfObject) == 96);
-
-glm::mat4 translation(glm::vec3 t) { return glm::translate(glm::mat4(1.f), t); }
-
-std::vector<SdfObject> defaultScene() {
-    return {
-        {"Ground plane", SdfType::Plane, {}, kPlaneMat, translation({0, -1.2f, 0})},
-        {"Blue light", SdfType::Box, {1, 0.01f, 1, 0}, kBlueLight, translation({0, 3, 3})},
-        {"White light", SdfType::Box, {1, 0.01f, 1, 0}, kWhiteLight, translation({0, 10, 0})},
-        {"Platform", SdfType::Box, {3, 0.1f, 3, 0}, kDiffuse, translation({0, 0.2f, 0})},
-        {"Glass block", SdfType::RoundedBox, {1, 0.5f, 1, 0.1f}, kGlass, translation({0, 2, 0})},
-        {"Sphere right", SdfType::Sphere, {0.7f, 0, 0, 0}, kGlossy, translation({3.5f, 1.5f, -2})},
-        {"Sphere left", SdfType::Sphere, {0.7f, 0, 0, 0}, kGlossy, translation({-3.5f, 1.5f, -2})},
-    };
-}
+using pathtracer::GpuSdfObject;
+using pathtracer::SceneObject;
+using pathtracer::SdfType;
 
 class PathTracerApp final : public platform::App {
 public:
@@ -132,9 +100,7 @@ public:
         if (!paramsBlock_.size || !frameBlock_.size) throw std::runtime_error("uniform blocks not found");
         paramsBuffer_ = uniform(paramsBlock_.size, "params");
         frameBuffer_ = uniform(frameBlock_.size, "frame");
-        objectsBuffer_ = device.createBuffer({objects_.size() * sizeof(GpuSdfObject),
-                                              rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst,
-                                              "scene objects"});
+        loadSceneFile();
 
         orbit_.setRadiusLimits(1.f, 10.f);
         resizeImage({1024, 576});
@@ -144,23 +110,23 @@ public:
         showcase::fpsPanel(dt_);
         ui::propertyPanel("Pathtracer params", properties_, {10, 170}, {310, 250});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
-        objectsPanel();
+        scenePanel();
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) {
             pendingSize_ = size;
+            const glm::mat4 view = glm::lookAt(camera_.eye(), camera_.center(), kShaderWorldUp);
+            const glm::mat4 projection = glm::perspective(
+                glm::radians(kShaderFovYDeg), float(size_.x) / float(size_.y), 0.01f, 1000.f);
+            clickToSelect(view, projection); // before gizmo(): the image is still the last item
             if (selected_ >= 0) {
-                SdfObject& object = objects_[size_t(selected_)];
-                const glm::mat4 view = glm::lookAt(camera_.eye(), camera_.center(), kShaderWorldUp);
-                const glm::mat4 projection = glm::perspective(
-                    glm::radians(kShaderFovYDeg), float(size_.x) / float(size_.y), 0.01f, 1000.f);
-                const glm::mat4 before = object.model;
-                if (ui::gizmo(view, projection, object.model, gizmoOp_, gizmoSpace_,
-                              snapEnabled_ ? snapValues() : nullptr, selected_)) {
-                    // A collapsed axis has no inverse; keep the last usable transform.
-                    if (std::abs(glm::determinant(object.model)) < 1e-9f) object.model = before;
+                SceneObject& object = objects_[size_t(selected_)];
+                glm::mat4 model = object.model();
+                // A collapsed axis has no inverse: setModel keeps the last usable transform.
+                if (ui::gizmo(view, projection, model, gizmoOp_, gizmoSpace_,
+                              snapEnabled_ ? snapValues() : nullptr, selected_) &&
+                    object.setModel(model))
                     update_ = true;
-                }
             }
         }
         ui::endSceneViewport();
@@ -212,10 +178,10 @@ public:
         frame_.set<int>("frameCounter", iteration_);
         frame_.set<bool>("update", update_);
         frame_.set<int>("objectCount", int(objects_.size()));
+        uploadObjects(); // may replace the buffer and the bind group
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
         device_->writeBuffer(*frameBuffer_, 0, frame);
-        uploadObjects();
 
         auto encoder = device_->createCommandEncoder();
         {
@@ -244,50 +210,178 @@ public:
     }
 
 private:
-    /// Object list and gizmo settings. Clicking the selected object again deselects it.
-    void objectsPanel() {
-        ui::placeNextWindow({10, 430}, {310, 210});
-        if (ImGui::Begin("Objects")) {
-            const float rows = 5.5f;
-            if (ImGui::BeginListBox("##objects",
-                                    ImVec2(-1, rows * ImGui::GetTextLineHeightWithSpacing()))) {
-                for (int i = 0; i < int(objects_.size()); ++i) {
-                    ImGui::PushID(i);
-                    if (ImGui::Selectable(objects_[size_t(i)].name.c_str(), selected_ == i))
-                        selected_ = selected_ == i ? -1 : i;
-                    ImGui::PopID();
-                }
-                ImGui::EndListBox();
+    /// Scene list: gizmo settings, add / remove objects, and per object its shape, transform and
+    /// material. Objects are selected by clicking them in the scene, not here; the selected one is
+    /// highlighted and opened.
+    void scenePanel() {
+        ui::placeNextWindow({10, 430}, {310, 460});
+        if (ImGui::Begin("Scene list")) {
+            gizmoSettings();
+            ImGui::SeparatorText("Add");
+            addButton("Sphere", SdfType::Sphere);
+            ImGui::SameLine();
+            addButton("Cube", SdfType::Cube);
+            ImGui::SameLine();
+            addButton("Plane", SdfType::Plane);
+
+            ImGui::SeparatorText("Objects");
+            int remove = -1;
+            for (int i = 0; i < int(objects_.size()); ++i) {
+                ImGui::PushID(i);
+                if (objectEditor(objects_[size_t(i)], i == selected_)) remove = i;
+                ImGui::PopID();
             }
-            auto opButton = [&](const char* label, ui::GizmoOp op) {
-                if (ImGui::RadioButton(label, gizmoOp_ == op)) gizmoOp_ = op;
-            };
-            opButton("Move", ui::GizmoOp::Translate);
-            ImGui::SameLine();
-            opButton("Rotate", ui::GizmoOp::Rotate);
-            ImGui::SameLine();
-            opButton("Scale", ui::GizmoOp::Scale);
-            ImGui::SameLine();
-            opButton("All", ui::GizmoOp::Universal);
-            bool local = gizmoSpace_ == ui::GizmoSpace::Local;
-            if (ImGui::Checkbox("Local space", &local))
-                gizmoSpace_ = local ? ui::GizmoSpace::Local : ui::GizmoSpace::World;
-            ImGui::SameLine();
-            ImGui::Checkbox("Snap", &snapEnabled_);
-            ImGui::BeginDisabled(selected_ < 0);
-            if (ImGui::Button("Reset transform")) {
-                SdfObject& object = objects_[size_t(selected_)];
-                object.model = object.initialModel;
-                update_ = true;
+            openSelected_ = false;
+            if (remove >= 0) removeObject(remove);
+
+            ImGui::Separator();
+#ifndef __EMSCRIPTEN__ // the web build's scene file lives in memory only
+            if (ImGui::Button("Save scene")) {
+                std::printf(pathtracer::saveScene(objects_, kSceneFile) ? "[pathtracer] saved %s\n"
+                                                                     : "[pathtracer] cannot write %s\n",
+                            kSceneFile);
             }
-            ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button("Reset scene")) {
-                for (auto& object : objects_) object.model = object.initialModel;
-                update_ = true;
-            }
+#endif
+            if (ImGui::Button("Reload scene")) loadSceneFile();
         }
         ImGui::End();
+    }
+
+    void gizmoSettings() {
+        auto opButton = [&](const char* label, ui::GizmoOp op) {
+            if (ImGui::RadioButton(label, gizmoOp_ == op)) gizmoOp_ = op;
+        };
+        opButton("Move", ui::GizmoOp::Translate);
+        ImGui::SameLine();
+        opButton("Rotate", ui::GizmoOp::Rotate);
+        ImGui::SameLine();
+        opButton("Scale", ui::GizmoOp::Scale);
+        ImGui::SameLine();
+        opButton("All", ui::GizmoOp::Universal);
+        bool local = gizmoSpace_ == ui::GizmoSpace::Local;
+        if (ImGui::Checkbox("Local space", &local))
+            gizmoSpace_ = local ? ui::GizmoSpace::Local : ui::GizmoSpace::World;
+        ImGui::SameLine();
+        ImGui::Checkbox("Snap", &snapEnabled_);
+        ImGui::TextDisabled("Left click: select, Del: remove, Esc: deselect");
+    }
+
+    /// New objects appear at the point the camera looks at, selected.
+    void addButton(const char* label, SdfType type) {
+        if (!ImGui::Button(label)) return;
+        SceneObject o = pathtracer::makeObject(type, label + std::string(" ") + std::to_string(++addedCount_));
+        if (type != SdfType::Plane) o.position = camera_.center();
+        objects_.push_back(std::move(o));
+        select(int(objects_.size()) - 1);
+        update_ = true;
+    }
+
+    /// One collapsible entry. Returns true when "Remove" was clicked.
+    bool objectEditor(SceneObject& o, bool selected) {
+        if (selected) {
+            ImGui::PushStyleColor(ImGuiCol_Header, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+            if (openSelected_) ImGui::SetNextItemOpen(true);
+        }
+        const std::string label = o.name + "  (" + pathtracer::kTypeNames[size_t(o.type)] + ")###object";
+        const bool open = ImGui::CollapsingHeader(label.c_str());
+        if (selected) {
+            ImGui::PopStyleColor();
+            if (openSelected_) ImGui::SetScrollHereY();
+        }
+        if (!open) return false;
+
+        bool changed = false;
+        char name[64];
+        std::snprintf(name, sizeof name, "%s", o.name.c_str());
+        if (ImGui::InputText("Name", name, sizeof name)) o.name = name;
+
+        switch (o.type) {
+        case SdfType::Sphere:
+            changed |= ImGui::DragFloat("Radius", &o.radius, 0.01f, 0.001f, 100.f);
+            break;
+        case SdfType::Cube:
+            changed |= ImGui::DragFloat3("Half extents", &o.halfExtents.x, 0.01f, 0.001f, 100.f);
+            changed |= ImGui::SliderFloat("Rounding", &o.rounding, 0.f,
+                                          std::min({o.halfExtents.x, o.halfExtents.y, o.halfExtents.z}));
+            break;
+        case SdfType::Plane: break;
+        }
+
+        ImGui::SeparatorText("Transform");
+        changed |= ImGui::DragFloat3("Position", &o.position.x, 0.01f);
+        changed |= ImGui::DragFloat3("Rotation", &o.rotation.x, 0.5f, -360.f, 360.f, "%.1f deg");
+        changed |= ImGui::DragFloat3("Scale", &o.scale.x, 0.01f, 0.001f, 100.f);
+
+        ImGui::SeparatorText("Material");
+        pathtracer::Material& m = o.material;
+        changed |= ImGui::ColorEdit3("Color", &m.color.x);
+        changed |= ImGui::SliderFloat("Roughness", &m.roughness, 0.f, 1.f);
+        bool refractive = m.ior > 0.f;
+        if (ImGui::Checkbox("Refractive", &refractive)) {
+            m.ior = refractive ? 1.5f : 0.f;
+            changed = true;
+        }
+        if (refractive) changed |= ImGui::SliderFloat("IOR", &m.ior, 1.f, 3.f);
+        changed |= ImGui::ColorEdit3("Emission", &m.emissionColor.x);
+        changed |= ImGui::DragFloat("Emission strength", &m.emissionStrength, 0.05f, 0.f, 100.f);
+        changed |= ImGui::Checkbox("Checker pattern", &m.checker);
+
+        const bool remove = ImGui::Button("Remove");
+        ImGui::Spacing();
+        if (changed) update_ = true;
+        return remove;
+    }
+
+    /// Left click on the scene image (without dragging, and not on the gizmo) selects the object
+    /// under the cursor; clicking empty space deselects. Del removes, Esc deselects.
+    void clickToSelect(const glm::mat4& view, const glm::mat4& projection) {
+        const bool hovered = ImGui::IsItemHovered();
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            clickPending_ = !ui::gizmoCapturingMouse();
+        if (clickPending_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            clickPending_ = false;
+            const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.f);
+            if (hovered && drag.x * drag.x + drag.y * drag.y < 16.f) {
+                const ImVec2 min = ImGui::GetItemRectMin(), size = ImGui::GetItemRectSize();
+                const ImVec2 mouse = ImGui::GetMousePos();
+                const glm::vec2 ndc(2.f * (mouse.x - min.x) / size.x - 1.f,
+                                    1.f - 2.f * (mouse.y - min.y) / size.y);
+                const glm::mat4 inv = glm::inverse(projection * view);
+                const glm::vec4 near = inv * glm::vec4(ndc, -1.f, 1.f), far = inv * glm::vec4(ndc, 1.f, 1.f);
+                const glm::vec3 dir = glm::normalize(glm::vec3(far) / far.w - glm::vec3(near) / near.w);
+                select(pathtracer::pick(objects_, camera_.eye(), dir,
+                                        properties_.get<int>("maximalRayMarchingSteps"),
+                                        properties_.get<float>("maximalRayMarchingDistance")));
+            }
+        }
+        if (hovered && !ImGui::GetIO().WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) select(-1);
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete) && selected_ >= 0) removeObject(selected_);
+        }
+    }
+
+    void select(int index) {
+        selected_ = index;
+        openSelected_ = index >= 0;
+    }
+
+    void removeObject(int index) {
+        objects_.erase(objects_.begin() + index);
+        if (selected_ == index) selected_ = -1;
+        else if (selected_ > index) --selected_;
+        update_ = true;
+    }
+
+    void loadSceneFile() {
+        try {
+            objects_ = pathtracer::loadScene(kSceneFile);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "[pathtracer] cannot load scene: %s\n", e.what());
+            return;
+        }
+        select(-1);
+        update_ = true;
     }
 
     /// Degrees for rotation, scene units / scale factor steps otherwise.
@@ -296,17 +390,38 @@ private:
         return glm::value_ptr(snap_);
     }
 
+    /// Uploads the scene objects. The buffer grows with the scene and is never empty (zero-sized
+    /// bindings are invalid).
     void uploadObjects() {
         std::vector<GpuSdfObject> gpu;
         gpu.reserve(objects_.size());
-        for (const auto& o : objects_) {
-            const float minScale = std::min({glm::length(glm::vec3(o.model[0])),
-                                             glm::length(glm::vec3(o.model[1])),
-                                             glm::length(glm::vec3(o.model[2]))});
-            gpu.push_back({glm::inverse(o.model), o.params, int32_t(o.type), o.material,
-                           minScale, 0.f});
-        }
-        device_->writeBuffer(*objectsBuffer_, 0, std::as_bytes(std::span(gpu)));
+        for (const SceneObject& o : objects_) gpu.push_back(pathtracer::toGpu(o));
+        if (ensureCapacity(objectsBuffer_, objectCapacity_, gpu.size(), sizeof(GpuSdfObject),
+                           "scene objects"))
+            rebuildComputeGroup();
+        if (!gpu.empty()) device_->writeBuffer(*objectsBuffer_, 0, std::as_bytes(std::span(gpu)));
+    }
+
+    /// Grows `buffer` (by doubling) to hold `count` elements; returns true if it was replaced.
+    bool ensureCapacity(std::unique_ptr<rhi::Buffer>& buffer, size_t& capacity, size_t count,
+                        size_t stride, const char* label) {
+        const size_t needed = std::max<size_t>(count, 1);
+        if (buffer && needed <= capacity) return false;
+        capacity = std::max(needed, 2 * capacity);
+        buffer = device_->createBuffer(
+            {capacity * stride, rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst, label});
+        return true;
+    }
+
+    void rebuildComputeGroup() {
+        if (!image_ || !objectsBuffer_) return;
+        rhi::BindGroupDesc compute;
+        compute.layout = computeLayout_.get();
+        compute.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+                           {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                           {kImage, image_.get(), 0, 0},
+                           {kObjects, objectsBuffer_.get(), 0, 0}};
+        computeGroup_ = device_->createBindGroup(compute);
     }
 
     float time_() const {
@@ -332,13 +447,7 @@ private:
                                         rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst |
                                             rhi::BufferUsage::CopySrc,
                                         "accumulation image"});
-        rhi::BindGroupDesc compute;
-        compute.layout = computeLayout_.get();
-        compute.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
-                           {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
-                           {kImage, image_.get(), 0, 0},
-                           {kObjects, objectsBuffer_.get(), 0, 0}};
-        computeGroup_ = device_->createBindGroup(compute);
+        rebuildComputeGroup();
         rhi::BindGroupDesc render;
         render.layout = renderLayout_.get();
         render.entries = {{kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
@@ -419,8 +528,10 @@ private:
     bool useOrbit_ = true;
     showcase::CameraPanel cameraPanel_;
 
-    std::vector<SdfObject> objects_ = defaultScene();
-    int selected_ = -1;
+    std::vector<SceneObject> objects_;
+    size_t objectCapacity_ = 0;
+    int selected_ = -1, addedCount_ = 0;
+    bool openSelected_ = false, clickPending_ = false;
     ui::GizmoOp gizmoOp_ = ui::GizmoOp::Translate;
     ui::GizmoSpace gizmoSpace_ = ui::GizmoSpace::World;
     bool snapEnabled_ = false;

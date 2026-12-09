@@ -1,0 +1,275 @@
+{
+    "objects": [
+        {
+            "name": "Ground plane",
+            "type": "plane",
+            "position": [
+                0,
+                -1.2,
+                0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    1
+                ],
+                "roughness": 1.0,
+                "ior": 0.0,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 0.0,
+                "checker": true
+            }
+        },
+        {
+            "name": "Blue light",
+            "type": "cube",
+            "halfExtents": [
+                1,
+                0.01,
+                1
+            ],
+            "rounding": 0.0,
+            "position": [
+                0,
+                3,
+                3
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    1
+                ],
+                "roughness": 1.0,
+                "ior": 0.0,
+                "emissionColor": [
+                    0,
+                    0,
+                    1
+                ],
+                "emissionStrength": 1.0,
+                "checker": false
+            }
+        },
+        {
+            "name": "White light",
+            "type": "cube",
+            "halfExtents": [
+                1,
+                0.01,
+                1
+            ],
+            "rounding": 0.0,
+            "position": [
+                0,
+                10,
+                0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    1
+                ],
+                "roughness": 0.0,
+                "ior": 0.0,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 5.0,
+                "checker": false
+            }
+        },
+        {
+            "name": "Platform",
+            "type": "cube",
+            "halfExtents": [
+                3,
+                0.1,
+                3
+            ],
+            "rounding": 0.0,
+            "position": [
+                0,
+                0.2,
+                0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    1
+                ],
+                "roughness": 0.5,
+                "ior": 0.0,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 0.0,
+                "checker": false
+            }
+        },
+        {
+            "name": "Glass block",
+            "type": "cube",
+            "halfExtents": [
+                1,
+                0.5,
+                1
+            ],
+            "rounding": 0.1,
+            "position": [
+                0,
+                2,
+                0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    1
+                ],
+                "roughness": 0.0,
+                "ior": 1.5,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 0.0,
+                "checker": false
+            }
+        },
+        {
+            "name": "Sphere right",
+            "type": "sphere",
+            "radius": 0.7,
+            "position": [
+                3.5,
+                1.5,
+                -2
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    0
+                ],
+                "roughness": 0.0,
+                "ior": 0.0,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 0.0,
+                "checker": false
+            }
+        },
+        {
+            "name": "Sphere left",
+            "type": "sphere",
+            "radius": 0.7,
+            "position": [
+                -3.5,
+                1.5,
+                -2
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "material": {
+                "color": [
+                    1,
+                    1,
+                    0
+                ],
+                "roughness": 0.0,
+                "ior": 0.0,
+                "emissionColor": [
+                    1,
+                    1,
+                    1
+                ],
+                "emissionStrength": 0.0,
+                "checker": false
+            }
+        }
+    ]
+}
