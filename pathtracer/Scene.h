@@ -75,6 +75,16 @@ inline SceneObject makeObject(SdfType type, std::string name) {
     return o;
 }
 
+/// Half extents of the object's bounds in its local frame, for box selection. A plane is
+/// infinite and has none: it gets an empty box at its origin, so only its origin is testable.
+inline glm::vec3 localExtents(const SceneObject& o) {
+    switch (o.type) {
+    case SdfType::Sphere: return glm::vec3(o.radius);
+    case SdfType::Cube: return o.halfExtents;
+    default: return glm::vec3(0.f);
+    }
+}
+
 // std430 layout of SdfObject in pathtracer.comp.
 struct GpuSdfObject {
     glm::mat4 invModel;
@@ -116,9 +126,16 @@ inline float objectDistance(const SceneObject& o, const glm::mat4& invModel, glm
     return d * o.distScale();
 }
 
-/// Index of the first object hit by the ray, or -1.
-inline int pick(const std::vector<SceneObject>& objects, glm::vec3 origin, glm::vec3 dir,
-                int maxSteps, float maxDist) {
+struct MarchHit {
+    int objIdx = -1; // -1 if the ray left the scene
+    float t = 0.f;   // distance travelled to the hit
+};
+
+/// Marches the ray against the scene, as rayMarching() does in pathtracer.comp. A hit counts once
+/// the surface is within max(epsMin, t * epsPerUnit) - pass epsPerUnit to widen the tolerance with
+/// distance the way the shader's hitEpsilon() does, or 0 for a constant one.
+inline MarchHit march(const std::vector<SceneObject>& objects, glm::vec3 origin, glm::vec3 dir,
+                      int maxSteps, float maxDist, float epsMin, float epsPerUnit) {
     std::vector<glm::mat4> inv;
     inv.reserve(objects.size());
     for (const auto& o : objects) inv.push_back(glm::inverse(o.model()));
@@ -131,11 +148,17 @@ inline int pick(const std::vector<SceneObject>& objects, glm::vec3 origin, glm::
             const float d = objectDistance(objects[i], inv[i], p);
             if (d < best) best = d, bestIdx = int(i);
         }
-        if (bestIdx < 0) return -1;
-        if (best < 1e-3f) return bestIdx;
+        if (bestIdx < 0) return {};
+        if (best < std::max(epsMin, t * epsPerUnit)) return {bestIdx, t};
         t += best;
     }
-    return -1;
+    return {};
+}
+
+/// Index of the first object hit by the ray, or -1.
+inline int pick(const std::vector<SceneObject>& objects, glm::vec3 origin, glm::vec3 dir,
+                int maxSteps, float maxDist) {
+    return march(objects, origin, dir, maxSteps, maxDist, 1e-3f, 0.f).objIdx;
 }
 
 // --- JSON scene file ---

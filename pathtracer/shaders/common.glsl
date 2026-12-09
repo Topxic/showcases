@@ -15,6 +15,8 @@ layout(std140, set = 0, binding = 0) uniform PathTracerParams {
     int maximalRayMarchingSteps;
     float maximalRayMarchingDistance;
     int maxBounces;
+    float ambientIntensity; // uniform environment radiance seen by escaping rays
+    float fireflyClamp;     // upper bound on one sample's radiance; 0 = off
 
     uint withAntiAliasing;
     int tileSizeExponent;
@@ -31,8 +33,10 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     uint frameCounter;
     vec3 cameraPosition;
     vec3 cameraDirection;
-    uint update; // camera changed or reset: redraw the preview
     int objectCount; // entries used in the compute pass's SceneObjects buffer (binding 3)
+    // Autofocus distance: where the camera's centre ray hits, marched once per frame on the CPU
+    // because it is the same scalar in every invocation. 0 = the centre ray left the scene.
+    float autoFocalDepth;
 };
 
 layout(std430, set = 0, binding = 2) PT_BUFFER ImageBuffer {

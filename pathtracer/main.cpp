@@ -1,8 +1,10 @@
 // SDF path tracer: ray-marched scene (planes, boxes, spheres) with diffuse/glossy reflection,
 // refraction (Schlick Fresnel), depth of field and progressive accumulation. The image resolution
 // follows the scene window and "Save picture" uses asynchronous readback. The scene list
-// (config/scene.json) holds spheres, cubes and planes with a material each; objects are selected
-// by clicking them in the scene and moved, rotated and scaled with a transform gizmo.
+// (config/scene.json) holds spheres, cubes and planes with a material each. Objects are selected
+// by clicking them in the scene or by dragging a selection box around them, several at a time,
+// and the selection is moved, rotated and scaled together with a transform gizmo, or copied and
+// pasted with Ctrl+C / Ctrl+V.
 #include "CameraPanel.h"
 #include "Panels.h"
 #include "Scene.h"
@@ -29,6 +31,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
@@ -49,6 +52,12 @@ constexpr glm::vec3 kShaderWorldUp{0, 1, 0};
 
 constexpr const char* kSceneFile = SHOWCASE_DIR "/config/scene.json";
 
+// A drag shorter than this many pixels is a click (select one object), a longer one spans a
+// selection box. Pasted copies are offset by kPasteOffset per paste so they do not hide inside
+// the originals.
+constexpr float kClickSlop = 4.f;
+constexpr glm::vec3 kPasteOffset{0.25f};
+
 using pathtracer::GpuSdfObject;
 using pathtracer::SceneObject;
 using pathtracer::SdfType;
@@ -64,8 +73,8 @@ public:
             {"cameraPosition", glm::vec3(0), glm::vec3(0), {}, {}},
             {"cameraDirection", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
             {"frameCounter", 0, 0, {}, {}},
-            {"update", false, false, {}, {}},
             {"objectCount", 0, 0, {}, {}},
+            {"autoFocalDepth", 0.f, 0.f, {}, {}},
         });
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -103,6 +112,9 @@ public:
         loadSceneFile();
 
         orbit_.setRadiusLimits(1.f, 10.f);
+        // The orbit keeps its own center and writes it to the camera on the first update: without
+        // this it would pull the camera's center back to the origin and lose the configured one.
+        orbit_.setCenter(camera_.center());
         resizeImage({1024, 576});
     }
 
@@ -118,16 +130,8 @@ public:
             const glm::mat4 view = glm::lookAt(camera_.eye(), camera_.center(), kShaderWorldUp);
             const glm::mat4 projection = glm::perspective(
                 glm::radians(kShaderFovYDeg), float(size_.x) / float(size_.y), 0.01f, 1000.f);
-            clickToSelect(view, projection); // before gizmo(): the image is still the last item
-            if (selected_ >= 0) {
-                SceneObject& object = objects_[size_t(selected_)];
-                glm::mat4 model = object.model();
-                // A collapsed axis has no inverse: setModel keeps the last usable transform.
-                if (ui::gizmo(view, projection, model, gizmoOp_, gizmoSpace_,
-                              snapEnabled_ ? snapValues() : nullptr, selected_) &&
-                    object.setModel(model))
-                    update_ = true;
-            }
+            selectionInput(view, projection); // before gizmo(): the image is still the last item
+            transformGizmo(view, projection);
         }
         ui::endSceneViewport();
     }
@@ -176,8 +180,8 @@ public:
         frame_.set<glm::vec3>("cameraPosition", camera_.eye());
         frame_.set<glm::vec3>("cameraDirection", glm::normalize(camera_.center() - camera_.eye()));
         frame_.set<int>("frameCounter", iteration_);
-        frame_.set<bool>("update", update_);
         frame_.set<int>("objectCount", int(objects_.size()));
+        frame_.set<float>("autoFocalDepth", autoFocalDepth());
         uploadObjects(); // may replace the buffer and the bind group
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
@@ -188,9 +192,16 @@ public:
             auto pass = encoder->beginComputePass();
             pass->setPipeline(calculate_->pipeline());
             pass->setBindGroup(0, *computeGroup_);
-            auto tileSizeExponent = properties_.get<int>("tileSizeExponent");
-            auto tileSize = static_cast<int>(glm::pow(2.0f, tileSizeExponent));
-            const glm::uvec2 groups = (glm::uvec2(tileSize) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
+            // One tile of the image per dispatch; pathtracer.comp picks which one from the frame
+            // counter and steps through them, so every pixel is sampled once per cycle. A tile
+            // wider or taller than the image would only add invocations that find themselves
+            // outside it and return, so clamp: the tile that covers the image is the only tile,
+            // which is what the shader's tile count says too, and the largest tile sizes become
+            // a full frame per dispatch at no extra cost.
+            const int tileSizeExponent = properties_.get<int>("tileSizeExponent");
+            const glm::uvec2 tileSize{1u << static_cast<uint32_t>(tileSizeExponent)};
+            const glm::uvec2 groups =
+                (glm::min(tileSize, size_) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
             pass->dispatch(groups.x, groups.y);
             pass->end();
         }
@@ -210,6 +221,21 @@ public:
     }
 
 private:
+    /// Distance from the camera to what its centre ray hits, for the automatic focal depth, or 0
+    /// if the ray leaves the scene (the shader then falls back to the focalDepth slider). The
+    /// shader used to march this ray itself, which recomputed one and the same scalar in every
+    /// invocation; once per frame on the CPU copy of the distance fields it costs nothing.
+    float autoFocalDepth() {
+        if (!properties_.get<bool>("withFocalDepth") || !properties_.get<bool>("automatic"))
+            return 0.f;
+        const auto hit = pathtracer::march(
+            objects_, camera_.eye(), glm::normalize(camera_.center() - camera_.eye()),
+            properties_.get<int>("maximalRayMarchingSteps"),
+            properties_.get<float>("maximalRayMarchingDistance"), 1e-4f,
+            1.f / float(std::max(1u, size_.y))); // matches hitEpsilon() in pathtracer.comp
+        return hit.objIdx >= 0 ? hit.t : 0.f;
+    }
+
     /// Scene list: gizmo settings, add / remove objects, and per object its shape, transform and
     /// material. Objects are selected by clicking them in the scene, not here; the selected one is
     /// highlighted and opened.
@@ -224,15 +250,18 @@ private:
             ImGui::SameLine();
             addButton("Plane", SdfType::Plane);
 
+            ImGui::SeparatorText("Selection");
+            selectionBar();
+
             ImGui::SeparatorText("Objects");
             int remove = -1;
             for (int i = 0; i < int(objects_.size()); ++i) {
                 ImGui::PushID(i);
-                if (objectEditor(objects_[size_t(i)], i == selected_)) remove = i;
+                if (objectEditor(objects_[size_t(i)], isSelected(i))) remove = i;
                 ImGui::PopID();
             }
             openSelected_ = false;
-            if (remove >= 0) removeObject(remove);
+            if (remove >= 0) removeObjects({remove});
 
             ImGui::Separator();
 #ifndef __EMSCRIPTEN__ // the web build's scene file lives in memory only
@@ -264,7 +293,32 @@ private:
             gizmoSpace_ = local ? ui::GizmoSpace::Local : ui::GizmoSpace::World;
         ImGui::SameLine();
         ImGui::Checkbox("Snap", &snapEnabled_);
-        ImGui::TextDisabled("Left click: select, Del: remove, Esc: deselect");
+        ImGui::TextDisabled("Click: select, drag: box select, Shift/Ctrl: add");
+        ImGui::TextDisabled("Ctrl+C/Ctrl+V: copy/paste, Del: remove, Esc: deselect");
+    }
+
+    /// How much is selected, and the clipboard buttons (the same as Ctrl+C / Ctrl+V over the
+    /// scene, for when the scene does not have the keyboard).
+    void selectionBar() {
+        if (selection_.empty()) ImGui::TextDisabled("nothing selected");
+        else if (selection_.size() == 1) ImGui::Text("%s", objects_[size_t(selection_[0])].name.c_str());
+        else ImGui::Text("%d objects", int(selection_.size()));
+
+        ImGui::BeginDisabled(selection_.empty());
+        if (ImGui::Button("Copy")) copySelection();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(clipboard_.empty());
+        if (ImGui::Button("Paste")) pasteClipboard();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(selection_.empty());
+        if (ImGui::Button("Remove")) removeObjects(selection_);
+        ImGui::EndDisabled();
+        if (!clipboard_.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%d copied)", int(clipboard_.size()));
+        }
     }
 
     /// New objects appear at the point the camera looks at, selected.
@@ -333,43 +387,199 @@ private:
         return remove;
     }
 
-    /// Left click on the scene image (without dragging, and not on the gizmo) selects the object
-    /// under the cursor; clicking empty space deselects. Del removes, Esc deselects.
-    void clickToSelect(const glm::mat4& view, const glm::mat4& projection) {
+    /// Mouse and keyboard over the scene image. A left click (no drag, not on the gizmo) selects
+    /// the object under the cursor, a left drag spans a selection box and takes everything it
+    /// touches; Shift or Ctrl adds to the selection instead of replacing it. Clicking empty space
+    /// deselects. Del removes the selection, Esc clears it, Ctrl+C / Ctrl+V copy and paste it.
+    void selectionInput(const glm::mat4& view, const glm::mat4& projection) {
         const bool hovered = ImGui::IsItemHovered();
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-            clickPending_ = !ui::gizmoCapturingMouse();
-        if (clickPending_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            clickPending_ = false;
-            const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.f);
-            if (hovered && drag.x * drag.x + drag.y * drag.y < 16.f) {
-                const ImVec2 min = ImGui::GetItemRectMin(), size = ImGui::GetItemRectSize();
-                const ImVec2 mouse = ImGui::GetMousePos();
-                const glm::vec2 ndc(2.f * (mouse.x - min.x) / size.x - 1.f,
-                                    1.f - 2.f * (mouse.y - min.y) / size.y);
-                const glm::mat4 inv = glm::inverse(projection * view);
-                const glm::vec4 near = inv * glm::vec4(ndc, -1.f, 1.f), far = inv * glm::vec4(ndc, 1.f, 1.f);
-                const glm::vec3 dir = glm::normalize(glm::vec3(far) / far.w - glm::vec3(near) / near.w);
-                select(pathtracer::pick(objects_, camera_.eye(), dir,
-                                        properties_.get<int>("maximalRayMarchingSteps"),
-                                        properties_.get<float>("maximalRayMarchingDistance")));
+        imageMin_ = ImGui::GetItemRectMin();
+        imageSize_ = ImGui::GetItemRectSize();
+        const ImGuiIO& io = ImGui::GetIO();
+
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ui::gizmoCapturingMouse()) {
+            dragging_ = true;
+            dragStart_ = ImGui::GetMousePos();
+        }
+        if (dragging_ && ui::gizmoCapturingMouse()) dragging_ = false; // a gizmo handle took it
+        if (dragging_) {
+            const ImVec2 mouse = ImGui::GetMousePos();
+            const float dx = mouse.x - dragStart_.x, dy = mouse.y - dragStart_.y;
+            const bool isBox = dx * dx + dy * dy >= kClickSlop * kClickSlop;
+            if (isBox && ImGui::IsMouseDown(ImGuiMouseButton_Left)) drawSelectionBox(mouse);
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                dragging_ = false;
+                const bool add = io.KeyShift || io.KeyCtrl;
+                if (isBox) boxSelect(projection * view, mouse, add);
+                else if (hovered) clickSelect(view, projection, mouse, add);
             }
         }
-        if (hovered && !ImGui::GetIO().WantTextInput) {
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) select(-1);
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete) && selected_ >= 0) removeObject(selected_);
+
+        if (hovered && !io.WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) setSelection({});
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) removeObjects(selection_);
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C)) copySelection();
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V)) pasteClipboard();
         }
     }
 
+    void drawSelectionBox(ImVec2 mouse) const {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 lo(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y));
+        const ImVec2 hi(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
+        draw->AddRectFilled(lo, hi, IM_COL32(120, 170, 255, 40));
+        draw->AddRect(lo, hi, IM_COL32(150, 190, 255, 220));
+    }
+
+    /// Ray through the cursor: the first object it hits, or nothing.
+    void clickSelect(const glm::mat4& view, const glm::mat4& projection, ImVec2 mouse, bool add) {
+        const glm::vec2 ndc(2.f * (mouse.x - imageMin_.x) / imageSize_.x - 1.f,
+                            1.f - 2.f * (mouse.y - imageMin_.y) / imageSize_.y);
+        const glm::mat4 inv = glm::inverse(projection * view);
+        const glm::vec4 near = inv * glm::vec4(ndc, -1.f, 1.f), far = inv * glm::vec4(ndc, 1.f, 1.f);
+        const glm::vec3 dir = glm::normalize(glm::vec3(far) / far.w - glm::vec3(near) / near.w);
+        const int hit = pathtracer::pick(objects_, camera_.eye(), dir,
+                                         properties_.get<int>("maximalRayMarchingSteps"),
+                                         properties_.get<float>("maximalRayMarchingDistance"));
+        if (add && hit >= 0) toggleSelected(hit);
+        else select(hit);
+    }
+
+    /// Every object whose projected bounds touch the dragged rectangle. Objects behind the
+    /// camera are skipped; a plane is infinite, so only its origin is tested.
+    void boxSelect(const glm::mat4& viewProjection, ImVec2 mouse, bool add) {
+        const ImVec2 lo(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y));
+        const ImVec2 hi(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
+        std::vector<int> hits;
+        for (int i = 0; i < int(objects_.size()); ++i) {
+            ImVec2 boundsMin, boundsMax;
+            if (!projectBounds(objects_[size_t(i)], viewProjection, boundsMin, boundsMax)) continue;
+            if (boundsMax.x < lo.x || boundsMin.x > hi.x) continue;
+            if (boundsMax.y < lo.y || boundsMin.y > hi.y) continue;
+            hits.push_back(i);
+        }
+        if (!add) {
+            setSelection(std::move(hits));
+            return;
+        }
+        for (int i : hits)
+            if (!isSelected(i)) selection_.push_back(i);
+        std::sort(selection_.begin(), selection_.end());
+        openSelected_ = selection_.size() == 1;
+    }
+
+    /// Screen rectangle covering the object's transformed local bounds. False if it is entirely
+    /// behind the camera.
+    bool projectBounds(const SceneObject& o, const glm::mat4& viewProjection, ImVec2& outMin,
+                       ImVec2& outMax) const {
+        const glm::vec3 e = pathtracer::localExtents(o);
+        const glm::mat4 toClip = viewProjection * o.model();
+        glm::vec2 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
+        bool visible = false;
+        for (int c = 0; c < 8; ++c) {
+            const glm::vec4 corner((c & 1) ? e.x : -e.x, (c & 2) ? e.y : -e.y, (c & 4) ? e.z : -e.z, 1.f);
+            const glm::vec4 clip = toClip * corner;
+            if (clip.w <= 1e-4f) continue; // behind the camera: no meaningful screen position
+            const glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
+            lo = glm::min(lo, ndc);
+            hi = glm::max(hi, ndc);
+            visible = true;
+        }
+        if (!visible) return false;
+        outMin = {imageMin_.x + (lo.x * 0.5f + 0.5f) * imageSize_.x,
+                  imageMin_.y + (0.5f - hi.y * 0.5f) * imageSize_.y};
+        outMax = {imageMin_.x + (hi.x * 0.5f + 0.5f) * imageSize_.x,
+                  imageMin_.y + (0.5f - lo.y * 0.5f) * imageSize_.y};
+        return true;
+    }
+
+    /// One gizmo for the whole selection: it sits on the object itself when one is selected and
+    /// at the centre of the selection otherwise, and every object follows the frame's change.
+    void transformGizmo(const glm::mat4& view, const glm::mat4& projection) {
+        if (selection_.empty()) return;
+        // While a handle is held the frame is the gizmo's to move; otherwise it follows the
+        // objects (they can be edited in the scene list, added, removed).
+        if (!ui::gizmoCapturingMouse()) pivot_ = selectionPivot();
+        glm::mat4 frame = pivot_;
+        if (!ui::gizmo(view, projection, frame, gizmoOp_, gizmoSpace_,
+                       snapEnabled_ ? snapValues() : nullptr, 0))
+            return;
+        const glm::mat4 delta = frame * glm::inverse(pivot_);
+        for (int i : selection_) {
+            // A collapsed axis has no inverse: setModel keeps the last usable transform.
+            if (objects_[size_t(i)].setModel(delta * objects_[size_t(i)].model())) update_ = true;
+        }
+        pivot_ = frame;
+    }
+
+    /// The frame the gizmo starts from: the object's own transform for a single selection (so
+    /// local space means its axes), a plain frame at the centre of gravity for several.
+    glm::mat4 selectionPivot() const {
+        if (selection_.size() == 1) return objects_[size_t(selection_[0])].model();
+        glm::vec3 centre(0.f);
+        for (int i : selection_) centre += objects_[size_t(i)].position;
+        return glm::translate(glm::mat4(1.f), centre / float(selection_.size()));
+    }
+
+    bool isSelected(int index) const {
+        return std::find(selection_.begin(), selection_.end(), index) != selection_.end();
+    }
+
+    /// Selects one object, or nothing for a negative index.
     void select(int index) {
-        selected_ = index;
+        selection_.clear();
+        if (index >= 0) selection_.push_back(index);
         openSelected_ = index >= 0;
     }
 
-    void removeObject(int index) {
-        objects_.erase(objects_.begin() + index);
-        if (selected_ == index) selected_ = -1;
-        else if (selected_ > index) --selected_;
+    void setSelection(std::vector<int> indices) {
+        std::sort(indices.begin(), indices.end());
+        selection_ = std::move(indices);
+        openSelected_ = selection_.size() == 1;
+    }
+
+    void toggleSelected(int index) {
+        const auto it = std::find(selection_.begin(), selection_.end(), index);
+        if (it != selection_.end()) selection_.erase(it);
+        else selection_.insert(std::upper_bound(selection_.begin(), selection_.end(), index), index);
+        openSelected_ = selection_.size() == 1;
+    }
+
+    /// Copies of the selected objects, kept until the next copy.
+    void copySelection() {
+        clipboard_.clear();
+        for (int i : selection_) clipboard_.push_back(objects_[size_t(i)]);
+        pasteCount_ = 0;
+    }
+
+    /// Appends the clipboard, offset by kPasteOffset per paste so repeated pastes step away from
+    /// the originals instead of stacking, and selects what was pasted.
+    void pasteClipboard() {
+        if (clipboard_.empty()) return;
+        ++pasteCount_;
+        std::vector<int> pasted;
+        for (SceneObject o : clipboard_) {
+            o.position += kPasteOffset * float(pasteCount_);
+            o.name += " copy";
+            pasted.push_back(int(objects_.size()));
+            objects_.push_back(std::move(o));
+        }
+        setSelection(std::move(pasted));
+        update_ = true;
+    }
+
+    /// Removes the given objects and drops them from the selection.
+    void removeObjects(std::vector<int> indices) {
+        if (indices.empty()) return;
+        std::sort(indices.begin(), indices.end(), std::greater<int>());
+        for (int i : indices) objects_.erase(objects_.begin() + i);
+        std::vector<int> kept;
+        for (int i : selection_) {
+            if (std::find(indices.begin(), indices.end(), i) != indices.end()) continue;
+            kept.push_back(i - int(std::count_if(indices.begin(), indices.end(),
+                                                 [i](int r) { return r < i; })));
+        }
+        setSelection(std::move(kept));
         update_ = true;
     }
 
@@ -522,7 +732,7 @@ private:
     core::PropertySystem properties_, frame_;
     shader::BlockInfo paramsBlock_, frameBlock_;
 
-    core::PerspectiveCamera camera_{{3.2f, 1.5f, 3.2f}, {0, 0, 0}, {0, 1, 0}};
+    core::PerspectiveCamera camera_{{-9.959, 2.903, 0.056}, {0.0, 2.0, 0.0}, {0.090, 0.996, -0.001}};
     core::OrbitalControls orbit_{0.005f, 0.2f, {0, 0, 0}, {0, 1, 0}};
     core::FreeControls free_{0.005f, 0.8f, {0, 1, 0}};
     bool useOrbit_ = true;
@@ -530,8 +740,14 @@ private:
 
     std::vector<SceneObject> objects_;
     size_t objectCapacity_ = 0;
-    int selected_ = -1, addedCount_ = 0;
-    bool openSelected_ = false, clickPending_ = false;
+    int addedCount_ = 0;
+    std::vector<int> selection_;        // indices into objects_, ascending
+    std::vector<SceneObject> clipboard_;
+    int pasteCount_ = 0;                // pastes since the last copy, for the offset
+    glm::mat4 pivot_{1.f};              // frame the gizmo moves, shared by the selection
+    bool openSelected_ = false;
+    bool dragging_ = false;             // left button went down on the scene image
+    ImVec2 dragStart_{}, imageMin_{}, imageSize_{};
     ui::GizmoOp gizmoOp_ = ui::GizmoOp::Translate;
     ui::GizmoSpace gizmoSpace_ = ui::GizmoSpace::World;
     bool snapEnabled_ = false;

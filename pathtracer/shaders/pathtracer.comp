@@ -11,6 +11,7 @@ struct RayHit {
     vec3 p; // world position of hit
     vec3 n; // Hit normal
     int objIdx; // Index of the hit object in SceneObjects
+    float t; // distance the ray travelled to the hit, for the offset of the next ray
 };
 
 struct Material {
@@ -20,12 +21,18 @@ struct Material {
     vec3 emission;
 };
 
-#define ENV_EMITTANCE vec3(0.0)
+// Radiance of the surrounding environment: a ray that leaves the scene without hitting
+// anything ends on it, which lights every surface a little from all directions.
+#define ENV_EMITTANCE vec3(ambientIntensity)
 #define EPS 1.0e-4
-#define INVALID_RAYHIT RayHit(false, maximalRayMarchingDistance, vec3(0), vec3(0), -1)
+#define INVALID_RAYHIT RayHit(false, maximalRayMarchingDistance, vec3(0), vec3(0), -1, maximalRayMarchingDistance)
 
 #define DIRECTIONAL_LIGHT_DIR vec3(0, -1, 0)
 #define DIRECTIONAL_LIGHT_COLOR vec3(1, 1, 1)
+
+// Bounces that always run before Russian roulette may end a path. The early bounces carry most
+// of the image, so killing them to save time trades away more than it buys.
+#define RR_MIN_BOUNCES 3
 
 float fresnelSchlick(float cosTheta, float ior) {
     float r0 = (1 - ior) / (1 + ior);
@@ -104,13 +111,30 @@ Material getMaterial(int objIdx) {
     return Material(o.colorRoughness.rgb, o.colorRoughness.a, o.emissionIor.a, o.emissionIor.rgb);
 }
 
-vec3 getNormal(vec3 p) {
-    const vec2 eps = vec2(EPS, 0.0);
-    return normalize(vec3(
-      map(p + eps.xyy).d - map(p - eps.xyy).d,
-      map(p + eps.yxy).d - map(p - eps.yxy).d,
-      map(p + eps.yyx).d - map(p - eps.yyx).d
-    ));
+// How close to a surface counts as a hit. A ray that grazes a surface - looking along the
+// ground plane towards the horizon - closes the remaining gap by only a tiny fraction per step
+// and runs out of steps while still above it, which reports a miss and leaves a dark band at
+// the camera's height. Accepting the hit once the surface is within the ray's pixel cone ends
+// those rays at the right place instead: the error stays below what the pixel can show. The ndc
+// span of -1..1 covers imageResolution.y pixels, so half a pixel is 1 / imageResolution.y.
+float hitEpsilon(float travelledDistance) {
+    return max(EPS, travelledDistance / imageResolution.y);
+}
+
+// Gradient of the hit object's own distance field. Differencing map() instead evaluates every
+// object in the scene for each tap, six scene walks for one normal, when the object the ray hit
+// is the only one whose field matters there. The four taps of a tetrahedron carry as much
+// information as six axis-aligned ones, and the step scales with the distance travelled: a fixed
+// 1e-4 offset far from the camera is lost in the float precision of the distances being
+// subtracted, which turns distant normals - and everything shaded from them - into noise.
+vec3 getNormal(vec3 p, int objIdx, float travelledDistance) {
+    SdfObject o = objects[objIdx];
+    float h = hitEpsilon(travelledDistance);
+    const vec2 k = vec2(1.0, -1.0);
+    return normalize(k.xyy * objectSDF(o, p + k.xyy * h) +
+                     k.yyx * objectSDF(o, p + k.yyx * h) +
+                     k.yxy * objectSDF(o, p + k.yxy * h) +
+                     k.xxx * objectSDF(o, p + k.xxx * h));
 }
 
 RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection, bool isInside) {
@@ -122,10 +146,11 @@ RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection, bool isInside) {
         if (isInside) {
             hit.d *= -1.0;
         }
-        if (hit.d < EPS) {
+        if (hit.d < hitEpsilon(travelledDistance)) {
             hit.valid = true;
             hit.p = currentPos;
-            hit.n = getNormal(currentPos);
+            hit.n = getNormal(currentPos, hit.objIdx, travelledDistance);
+            hit.t = travelledDistance;
             return hit;
         }
         travelledDistance += abs(hit.d);
@@ -139,7 +164,8 @@ RayHit rayMarching(vec3 rayOrigin, vec3 rayDirection, bool isInside) {
     return INVALID_RAYHIT;
 }
 
-vec3 brdf(RayHit hit, Material mat, float cosTheta) {
+// Surface albedo at the hit, including the checkerboard of the ground plane.
+vec3 albedo(RayHit hit, Material mat) {
     vec3 color = mat.color;
     if (objects[hit.objIdx].checker != 0u) {
         bool even = (int(floor(hit.p.x)) + int(floor(hit.p.z))) % 2 == 0;
@@ -147,26 +173,12 @@ vec3 brdf(RayHit hit, Material mat, float cosTheta) {
             color *= 0.2;
         }
     }
-
-    if (mat.roughness < EPS) {
-        return color / abs(cosTheta);
-    } else {
-        return color / PI;
-    }
-}
-
-float pdf(Material mat, float cosTheta) {
-    if (mat.roughness < EPS) {
-        return 1.0;
-    } else {
-        return cosTheta / PI;
-    }
+    return color;
 }
 
 struct BRDFSample {
     vec3 outDir;
-    vec3 color;
-    float pdf;
+    vec3 color; // brdf * cos(theta) / pdf: the factor this bounce puts on the path throughput
 };
 
 BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
@@ -189,13 +201,15 @@ BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
             outDir = refrDir;
             isInside = !isInside;
         }
-        return BRDFSample(outDir, mat.color, 1.0);
+        return BRDFSample(outDir, mat.color);
     }
 
+    // Cosine-weighted sampling of the Lambertian lobe: the brdf color/PI, the cosine and the pdf
+    // cos(theta)/PI cancel to the albedo exactly. Computing the three separately and dividing
+    // only invites a 0/0 for a sample that lands at a grazing angle, and a NaN that reaches the
+    // accumulation buffer stays in that pixel for the rest of the render.
     vec3 outDir = sampleHemisphere(normal, mat.roughness, seed);
-    float cosTheta = max(dot(outDir, normal), 0.0);
-    vec3 weight = brdf(hit, mat, cosTheta) * cosTheta / pdf(mat, cosTheta);
-    return BRDFSample(outDir, weight, 1.0);
+    return BRDFSample(outDir, albedo(hit, mat));
 }
 
 vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
@@ -220,8 +234,27 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         brdf = sampleBRDF(hit, rayDirection, hash(numHits, seed), isInside);
         throughput *= brdf.color;
         rayDirection = brdf.outDir;
-        rayOrigin = hit.p + 2.0 * EPS * (isInside ? -hit.n : hit.n);
+        // The hit is accepted up to hitEpsilon() in front of the surface, so the next ray has to
+        // start at least that far on the other side of it: with a fixed offset a ray that enters
+        // glass at a grazing angle - where the march stops furthest from the surface - restarts
+        // in front of the interface it just crossed, immediately "leaves" the glass again and is
+        // refracted straight back out. Those rays never reach what is behind the glass, which
+        // shows up as dark rings on the refractive walls.
+        rayOrigin = hit.p + 2.0 * hitEpsilon(hit.t) * (isInside ? -hit.n : hit.n);
         numHits += 1;
+
+        // Russian roulette: end the path with probability 1 - p and scale the survivors by 1 / p,
+        // which leaves the expected radiance unchanged while spending the march steps on the
+        // paths that can still contribute. p is the throughput itself, so a path that has dimmed
+        // is a path that ends. A dark scene gains most; surfaces at albedo 1 hold the throughput
+        // at 1, p stays 1 and there is nothing here to cut.
+        if (numHits >= RR_MIN_BOUNCES) {
+            float p = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
+            if (toFloat(hash(numHits, seed, 0x52524fu)) > p) {
+                break;
+            }
+            throughput /= p;
+        }
     }
 
     return radiance;
@@ -229,21 +262,31 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
 
 void main()
 {
-    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
-    uint seed = hash(frameCounter, uint(id.x), uint(id.y));
-    uint seed2 = hash(uint(toFloat(seed)) * seed, seed);
-    uint seed3 = hash(uint(toFloat(seed2)) * seed, seed2);
-    uint seed4 = hash(uint(toFloat(seed3)) * seed, seed3);
-    uint seed5 = hash(uint(toFloat(seed4)) * seed, seed4);
+    // The dispatch covers one tile of the image, so the frame picks which tile it samples. It
+    // steps through them in scanline order: every pixel then gets exactly one sample per full
+    // cycle, and the 16x16 invocations of a workgroup stay on a contiguous block of pixels, so
+    // their rays start out coherent. Drawing the tile per invocation instead scatters a single
+    // workgroup over the whole image and makes the per pixel sample count binomial rather than
+    // equal - neighbouring pixels end up hundreds of samples apart, which reads as blotchy noise
+    // that never evens out however long the render runs.
+    int tileSize = 1 << tileSizeExponent;
+    ivec2 numTiles = max((ivec2(imageResolution) + (tileSize - 1)) / tileSize, ivec2(1));
+    uint tileCount = uint(numTiles.x * numTiles.y);
+    uint tile = frameCounter % tileCount;
+    uint cycle = frameCounter / tileCount; // full passes over the image so far
+    ivec2 tileIdx = ivec2(int(tile) % numTiles.x, int(tile) / numTiles.x);
 
-    float r1 = toFloat(seed);
-    float r2 = toFloat(seed2);
-    int tileSize = int(pow(2, tileSizeExponent));
-    ivec2 numTiles = ivec2(imageResolution) / ivec2(tileSize) + 1;
-    id += ivec2(vec2(r1, r2) * numTiles) * tileSize;
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy) + tileIdx * tileSize;
     if (id.x >= imageResolution.x || id.y >= imageResolution.y) {
         return;
-    } 
+    }
+
+    // Seeded from the pixel the invocation actually samples, so the four uses stay decorrelated
+    // from each other and from the neighbouring pixels.
+    uint seed = hash(frameCounter, uint(id.x), uint(id.y));
+    uint seedFocal = hash(seed, 1u);
+    uint seedAA = hash(seed, 2u);
+    uint seedPath = hash(seed, 3u);
 
     vec2 tc = vec2(id) / imageResolution;
     vec2 ndc = tc * 2 - 1;
@@ -256,40 +299,51 @@ void main()
     vec3 rayDirection = cameraDirection;
 
     if (withFocalDepth != 0u) { // Activate focal depth effect
-        // accumulate focal point
-        vec3 focalPoint;
-        RayHit hit = rayMarching(cameraPosition, cameraDirection, false);
-        if (automatic != 0u && hit.d < EPS) {
-            focalPoint = hit.p;
-        } else {
-            focalPoint = cameraPosition + cameraDirection * focalDepth;
-        }
-        
-        // Shift camera position around a disk
-        vec2 rnd = sampleDisk(seed3);
-        rnd *= aperture / imageResolution;
+        // Where the camera's centre ray hits, from the application: that march does not depend
+        // on the invocation, so doing it here repeated the very same work in every one of them.
+        float depth = (automatic != 0u && autoFocalDepth > 0.0) ? autoFocalDepth : focalDepth;
+        vec3 focalPoint = cameraPosition + cameraDirection * depth;
+
+        // Shift the camera position over the aperture disk. The radius is in pixels, so it scales
+        // with imageResolution.y the way the ndc span below does; dividing by the resolution
+        // vector stretches the disk into an ellipse and squashes the bokeh with it.
+        vec2 rnd = sampleDisk(seedFocal) * (aperture / imageResolution.y);
         rayOrigin = cameraPosition + rnd.x * cameraRight + rnd.y * cameraUp;
         rayDirection = normalize(focalPoint - rayOrigin);
     } 
 
     if (withAntiAliasing != 0u) // Activate anti aliasing
     {
-        uint idx = frameCounter % 9;
-        vec2 antiAliasingIdx = vec2(idx % 3, idx / 3);
-        vec2 rand = sampleStratified(antiAliasingIdx, 3, seed4) * 2 - 1;
-        ndc += rand / imageResolution;
+        // One stratum of a 3x3 grid over the pixel per sample, stepped by the cycle rather than
+        // by the frame: a pixel is only sampled once per cycle, and frameCounter % 9 walks all
+        // nine strata only when the tile count happens to be coprime with 9 - at 12 tiles it
+        // would visit three of them and never the other six.
+        uint idx = cycle % 9u;
+        vec2 antiAliasingIdx = vec2(idx % 3u, idx / 3u);
+        vec2 rand = sampleStratified(antiAliasingIdx, 3, seedAA) * 2 - 1;
+        // Both axes in pixels: one pixel spans 2 / imageResolution.y of the ndc box in x as well
+        // as y, because ndc.x was widened by the aspect ratio. Dividing x by imageResolution.x
+        // jitters it by only half that at 16:9 and leaves vertical edges the more aliased ones.
+        ndc += rand / imageResolution.y;
     }
 
     // accumulate color and average with previous frames
     rayDirection = normalize(rayDirection + ndc.x * cameraRight + ndc.y * cameraUp);
-    vec3 color = getColor(rayOrigin, rayDirection, seed5);
-    int pixelIdx = id.y * int(imageResolution.x) + id.x;
+    vec3 color = getColor(rayOrigin, rayDirection, seedPath);
 
-    vec4 pixel = image[pixelIdx];
-    if (pixel.w == 0) {
-        pixel.rgb = color;
-    } else {
-        pixel.rgb = pixel.rgb + (color - pixel.rgb) / pixel.w;
+    // One path that reaches the light through an improbable chain of bounces comes back orders of
+    // magnitude above the pixel's mean and stays visible as a white dot for thousands of samples,
+    // because the mean falls as 1/n while that one outlier does not. Bounding a single sample
+    // costs a little energy in the brightest highlights and takes the dots out. 0 turns it off.
+    if (fireflyClamp > 0.0) {
+        color = min(color, vec3(fireflyClamp));
     }
+
+    // Running mean: the new sample's weight is 1 / (n + 1) for the n already accumulated, so on
+    // an empty pixel (w = 0, rgb = 0) this assigns the sample itself. Dividing by pixel.w instead
+    // weights it 1 / n, which drops the first sample out of the average entirely.
+    int pixelIdx = id.y * int(imageResolution.x) + id.x;
+    vec4 pixel = image[pixelIdx];
+    pixel.rgb += (color - pixel.rgb) / (pixel.w + 1.0);
     image[pixelIdx] = vec4(pixel.rgb, pixel.w + 1.0);
 }
