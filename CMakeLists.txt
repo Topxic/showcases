@@ -11,7 +11,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # (-DPLR_ENGINE_DIR=../plr-engine) or set PLR_USE_SIBLING_ENGINE=ON to use ../plr-engine;
 # add_subdirectory then keeps both trees in one build, so edits to either are picked up.
 # Bump PLR_ENGINE_COMMIT (and conan.lock, if the engine's dependencies changed) to update.
-set(PLR_ENGINE_COMMIT 7a9b04f8d28a537fd6d4c22136bac14ac5f20d67 CACHE STRING "plr-engine commit to fetch when PLR_ENGINE_DIR is empty")
+set(PLR_ENGINE_COMMIT cfedbd96010a8471e37bd9a3ba28ca41a89d40c8 CACHE STRING "plr-engine commit to fetch when PLR_ENGINE_DIR is empty")
 option(PLR_USE_SIBLING_ENGINE "Build against ../plr-engine instead of PLR_ENGINE_COMMIT" OFF)
 set(PLR_ENGINE_DIR "" CACHE PATH "plr-engine checkout to build against (overrides PLR_ENGINE_COMMIT)")
 if(NOT PLR_ENGINE_DIR AND PLR_USE_SIBLING_ENGINE)
