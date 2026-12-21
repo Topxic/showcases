@@ -70,6 +70,17 @@ function(add_showcase name)
             "SHELL:--shell-file ${PLR_ENGINE_DIR}/web/shell.html")
         target_compile_definitions(${name} PRIVATE SHOWCASE_DIR="/app")
         set_target_properties(${name} PROPERTIES SUFFIX ".html")
+        # <app>.build-info.json: the showcases and engine commits this bundle was built from.
+        add_custom_command(TARGET ${name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DOUT=$<TARGET_FILE_DIR:${name}>/${name}.build-info.json
+                -DAPP=${name}
+                -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                -DENGINE_DIR=${PLR_ENGINE_DIR}
+                -DENGINE_COMMIT=${PLR_ENGINE_COMMIT}
+                -DEMSCRIPTEN_VERSION=${EMSCRIPTEN_VERSION}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/WriteBuildInfo.cmake
+            VERBATIM)
     else()
         target_compile_definitions(${name} PRIVATE SHOWCASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/${name}")
     endif()
