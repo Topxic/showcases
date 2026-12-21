@@ -1,6 +1,6 @@
 # showcases
 
-Demo applications built on [plr-engine](../plr-engine): `smoke3d` (reference solver),
+Demo applications built on [plr-engine](https://github.com/Topxic/plr-engine): `smoke3d` (reference solver),
 `smoke2d`, `cloud` and `pathtracer`.
 
 ## Build
@@ -28,7 +28,7 @@ it is recompiled (a failed compile keeps the previous version and logs the error
 ## Web
 
 All four apps also build for the browser (WebGPU). Requirements and details are in the
-[plr-engine README](../plr-engine/README.md#web-build).
+[plr-engine README](https://github.com/Topxic/plr-engine#web-build).
 
 ```
 source ~/emsdk/emsdk_env.sh && export NAGA_HOME=/path/to/naga
