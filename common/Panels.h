@@ -6,8 +6,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 
 namespace showcase {
+
+/// True when the app runs as a render regression test (the engine's frame capture sets a fixed
+/// frame time, PLR_FIXED_DT). Apps then replace per-launch randomness with fixed values.
+inline bool deterministicRun() {
+    const char* dt = std::getenv("PLR_FIXED_DT");
+    return dt && *dt;
+}
 
 /// FPS readout with a rolling graph (the "Performance" window of the old showcases).
 inline void fpsPanel(float dt) {
