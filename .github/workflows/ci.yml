@@ -162,13 +162,20 @@ jobs:
       # sync-demos copies the demos the site's showcase pages list, and their build-info.json.
       - if: steps.token.outputs.present == 'true'
         run: node portfolio-site/scripts/sync-demos.mjs "$PWD/web-release"
+      # The site's CI requires every pull request to raise its version; a demo update is a patch.
+      - if: steps.token.outputs.present == 'true'
+        working-directory: portfolio-site
+        run: npm version patch --no-git-tag-version
       - if: steps.token.outputs.present == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
           path: portfolio-site
           token: ${{ secrets.PORTFOLIO_PR_TOKEN }}
           branch: demos/showcases-main
-          add-paths: public/demos
+          add-paths: |
+            public/demos
+            package.json
+            package-lock.json
           commit-message: |
             Update demos to showcases@${{ github.sha }}
 
