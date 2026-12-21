@@ -1,0 +1,19 @@
+# Showcase tests (desktop): every shader through GLSL 430 and WGSL, and each app's rendered frame
+# against a golden image. Run under Xvfb with Mesa llvmpipe, as CI does:
+#   LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset desktop-release
+# After an intended visual change: PLR_UPDATE_GOLDEN=1 ... ctest -L render, then commit tests/golden.
+
+foreach(app smoke3d smoke2d cloud pathtracer)
+    set(dir ${PROJECT_SOURCE_DIR}/${app}/shaders)
+    file(GLOB_RECURSE shaders RELATIVE ${dir} CONFIGURE_DEPENDS ${dir}/*.vert ${dir}/*.frag ${dir}/*.comp)
+    plr_add_shader_check(${app} SRC ${dir} INCLUDES ${dir} FILES ${shaders})
+endforeach()
+
+# Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
+# tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
+# (PLR_FIXED_DT) makes animation and simulation deterministic.
+set(golden ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
+plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
+plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden} TIMEOUT 300)
+plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden} TIMEOUT 300)

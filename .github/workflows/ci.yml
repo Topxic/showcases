@@ -1,0 +1,182 @@
+# Builds and tests the showcases, and publishes the web demos to the portfolio site.
+#   desktop:        OpenGL build; shader checks and render regression tests on Mesa llvmpipe
+#   web:            Emscripten + WebGPU build of all four apps, uploaded as the `web-demos` artifact
+#   publish-demos:  on main only, opens (or updates) a pull request on Topxic/portfolio-site with
+#                   the new bundles. Needs the PORTFOLIO_PR_TOKEN secret (see README); without it
+#                   the job is skipped with a notice.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CONAN_VERSION: "2.32.0"
+  NAGA_VERSION: "29.0.4"
+  EMSDK_VERSION: "6.0.13"
+  APT_PACKAGES: >-
+    libgl-dev libgl1-mesa-dev libx11-dev libx11-xcb-dev libxrandr-dev libxinerama-dev
+    libxcursor-dev libxi-dev libxkbcommon-dev libxext-dev libxfixes-dev libxrender-dev
+    libxcb1-dev uuid-dev
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb mesa-utils $APT_PACKAGES
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Conan
+        run: |
+          pip install "conan==${CONAN_VERSION}"
+          conan profile detect
+          printf 'tools.system.package_manager:mode=install\ntools.system.package_manager:sudo=True\n' \
+            >> "$(conan config home)/global.conf"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-desktop-${{ runner.os }}-${{ hashFiles('conan.lock', 'conanfile.py') }}
+      - name: Naga
+        uses: actions/cache@v4
+        id: naga-cache
+        with:
+          path: ~/.cargo/bin/naga
+          key: naga-${{ runner.os }}-${{ env.NAGA_VERSION }}
+      - if: steps.naga-cache.outputs.cache-hit != 'true'
+        run: cargo install naga-cli --version "=${NAGA_VERSION}" --locked
+
+      - run: ./conan-install.sh Release
+      - run: cmake --preset desktop-release -DPLR_NAGA=$HOME/.cargo/bin/naga
+      - run: cmake --build --preset desktop-release -j
+      - name: Test (shader checks, render regression tests)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"   # Mesa llvmpipe, which rendered the golden images
+        run: xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset desktop-release
+      - name: Upload render diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-tests
+          path: |
+            build/desktop-release/tests/render-tests/**/*.png
+          if-no-files-found: ignore
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Conan
+        run: |
+          pip install "conan==${CONAN_VERSION}"
+          conan profile detect
+          printf 'tools.system.package_manager:mode=install\ntools.system.package_manager:sudo=True\n' \
+            >> "$(conan config home)/global.conf"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-web-${{ runner.os }}-${{ hashFiles('conan.lock', 'conanfile.py', 'profiles/emscripten') }}
+      - name: Naga
+        uses: actions/cache@v4
+        id: naga-cache
+        with:
+          path: ~/.cargo/bin/naga
+          key: naga-${{ runner.os }}-${{ env.NAGA_VERSION }}
+      - if: steps.naga-cache.outputs.cache-hit != 'true'
+        run: cargo install naga-cli --version "=${NAGA_VERSION}" --locked
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSDK_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      # plr-shaderc (GLSL -> SPIR-V + reflection) comes from a desktop build of the pinned engine.
+      - run: ./conan-install.sh Release
+      - run: |
+          cmake --preset desktop-release -DSHOWCASES_BUILD_TESTS=OFF
+          cmake --build --preset desktop-release --target plr-shaderc -j
+      - run: ./conan-install-web.sh
+      - run: |
+          cmake --preset web-release \
+            -DPLR_SHADERC=$PWD/build/desktop-release/tools/shaderc/plr-shaderc \
+            -DPLR_NAGA=$HOME/.cargo/bin/naga
+          cmake --build --preset web-release -j
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-demos
+          path: |
+            build/web-release/*.html
+            build/web-release/*.js
+            build/web-release/*.wasm
+            build/web-release/*.data
+            build/web-release/*.build-info.json
+
+  publish-demos:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [desktop, web]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check for the token
+        id: token
+        env:
+          TOKEN: ${{ secrets.PORTFOLIO_PR_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::notice::PORTFOLIO_PR_TOKEN is not set; skipping the portfolio-site pull request."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-demos
+          path: web-release
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Topxic/portfolio-site
+          token: ${{ secrets.PORTFOLIO_PR_TOKEN }}
+          path: portfolio-site
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # sync-demos copies the demos the site's showcase pages list, and their build-info.json.
+      - if: steps.token.outputs.present == 'true'
+        run: node portfolio-site/scripts/sync-demos.mjs "$PWD/web-release"
+      - if: steps.token.outputs.present == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          path: portfolio-site
+          token: ${{ secrets.PORTFOLIO_PR_TOKEN }}
+          branch: demos/showcases-main
+          add-paths: public/demos
+          commit-message: |
+            Update demos to showcases@${{ github.sha }}
+
+            Built by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          title: Update demos to showcases@${{ github.sha }}
+          body: |
+            Web bundles rebuilt from ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+            by [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+            Each demo's `build-info.json` records the showcases and engine commits.
+
+            Merging deploys the site. Check a demo locally first with `./run-site.sh` if the change is visual.

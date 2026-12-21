@@ -1,0 +1,17 @@
+# Conan profile for the web build. Requires an activated emsdk (EMSDK set), pinned to 6.0.13.
+# Usage: conan install . -pr:h profiles/emscripten -pr:b default -s build_type=Release --build=missing
+[settings]
+arch=wasm
+os=Emscripten
+compiler=clang
+compiler.version=21
+compiler.cppstd=20
+compiler.libcxx=libc++
+build_type=Release
+
+[tool_requires]
+!cmake/*: cmake/[>=3.24]
+
+[conf]
+tools.build:compiler_executables={"c": "emcc", "cpp": "em++"}
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.getenv("EMSDK") }}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"]

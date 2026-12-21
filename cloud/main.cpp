@@ -62,8 +62,10 @@ public:
         lightProps_ = core::PropertySystem::fromJsonFile(kLightConfig);
         noiseProps_ = core::PropertySystem::fromJsonFile(kNoiseConfig);
         cameraPanel_.applyDefaults(camera_, orbit_, free_);
-        // Fresh noise every launch; not exposed in the GUI.
-        const int seed = int(uint32_t(std::chrono::system_clock::now().time_since_epoch().count()) & 0x7fffffffu);
+        // Fresh noise every launch; not exposed in the GUI. Fixed in render tests.
+        const int seed = showcase::deterministicRun()
+            ? 1
+            : int(uint32_t(std::chrono::system_clock::now().time_since_epoch().count()) & 0x7fffffffu);
         noiseProps_.add({"seed", seed, seed, {}, {}});
         // Shader-only uniforms, filled from the camera every frame; never shown in the GUI.
         frame_ = core::PropertySystem(std::vector<core::Property>{

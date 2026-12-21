@@ -6,12 +6,37 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# The engine is consumed from a sibling checkout until it is published as a Conan package
-# (add_subdirectory keeps both trees in one build, so edits to either are picked up immediately).
-set(PLR_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plr-engine" CACHE PATH "plr-engine checkout")
+# The engine. By default the commit below is fetched, so a fresh clone builds the same engine
+# every time. For working on both repositories at once, point PLR_ENGINE_DIR at a checkout
+# (-DPLR_ENGINE_DIR=../plr-engine) or set PLR_USE_SIBLING_ENGINE=ON to use ../plr-engine;
+# add_subdirectory then keeps both trees in one build, so edits to either are picked up.
+# Bump PLR_ENGINE_COMMIT (and conan.lock, if the engine's dependencies changed) to update.
+set(PLR_ENGINE_COMMIT cfedbd96010a8471e37bd9a3ba28ca41a89d40c8 CACHE STRING "plr-engine commit to fetch when PLR_ENGINE_DIR is empty")
+option(PLR_USE_SIBLING_ENGINE "Build against ../plr-engine instead of PLR_ENGINE_COMMIT" OFF)
+set(PLR_ENGINE_DIR "" CACHE PATH "plr-engine checkout to build against (overrides PLR_ENGINE_COMMIT)")
+if(NOT PLR_ENGINE_DIR AND PLR_USE_SIBLING_ENGINE)
+    set(PLR_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../plr-engine")
+endif()
+
 set(PLR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PLR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-add_subdirectory(${PLR_ENGINE_DIR} plr-engine)
+option(SHOWCASES_BUILD_TESTS "Build the shader checks and render regression tests" ON)
+if(SHOWCASES_BUILD_TESTS AND NOT EMSCRIPTEN)
+    set(PLR_BUILD_TESTING_SUPPORT ON CACHE BOOL "" FORCE) # plr-golden, plr_add_render_test
+endif()
+
+if(PLR_ENGINE_DIR)
+    message(STATUS "plr-engine: ${PLR_ENGINE_DIR}")
+    add_subdirectory(${PLR_ENGINE_DIR} plr-engine)
+else()
+    message(STATUS "plr-engine: commit ${PLR_ENGINE_COMMIT}")
+    include(FetchContent)
+    FetchContent_Declare(plr-engine
+        GIT_REPOSITORY https://github.com/Topxic/plr-engine.git
+        GIT_TAG ${PLR_ENGINE_COMMIT})
+    FetchContent_MakeAvailable(plr-engine)
+    set(PLR_ENGINE_DIR ${plr-engine_SOURCE_DIR})
+endif()
 
 find_package(nlohmann_json REQUIRED) # PropertyDefaults.h writes the preset files
 
@@ -45,6 +70,17 @@ function(add_showcase name)
             "SHELL:--shell-file ${PLR_ENGINE_DIR}/web/shell.html")
         target_compile_definitions(${name} PRIVATE SHOWCASE_DIR="/app")
         set_target_properties(${name} PROPERTIES SUFFIX ".html")
+        # <app>.build-info.json: the showcases and engine commits this bundle was built from.
+        add_custom_command(TARGET ${name} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                -DOUT=$<TARGET_FILE_DIR:${name}>/${name}.build-info.json
+                -DAPP=${name}
+                -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                -DENGINE_DIR=${PLR_ENGINE_DIR}
+                -DENGINE_COMMIT=${PLR_ENGINE_COMMIT}
+                -DEMSCRIPTEN_VERSION=${EMSCRIPTEN_VERSION}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/WriteBuildInfo.cmake
+            VERBATIM)
     else()
         target_compile_definitions(${name} PRIVATE SHOWCASE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/${name}")
     endif()
@@ -59,4 +95,9 @@ endforeach()
 if(TARGET pathtracer)
     find_package(stb REQUIRED)
     target_link_libraries(pathtracer PRIVATE stb::stb)
+endif()
+
+if(SHOWCASES_BUILD_TESTS AND NOT EMSCRIPTEN)
+    enable_testing()
+    add_subdirectory(tests)
 endif()

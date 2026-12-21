@@ -1,18 +1,24 @@
 # showcases
 
-Demo applications built on [plr-engine](../plr-engine): `smoke3d` (reference solver),
+Demo applications built on [plr-engine](https://github.com/Topxic/plr-engine): `smoke3d` (reference solver),
 `smoke2d`, `cloud` and `pathtracer`.
 
 ## Build
 
 ```
-./conan-install.sh                        # dependencies (Debug + Release)
+./conan-install.sh                        # dependencies (Debug + Release), pinned in conan.lock
 cmake --preset desktop-release
 cmake --build --preset desktop-release
 build/desktop-release/smoke3d
 ```
 
-The engine is taken from `../plr-engine` (override with `-DPLR_ENGINE_DIR=...`).
+**The engine** is fetched at the commit in `PLR_ENGINE_COMMIT` (top of `CMakeLists.txt`), so a
+fresh clone needs nothing else. To work on the engine and the showcases together, build against
+a checkout instead: `-DPLR_ENGINE_DIR=/path/to/plr-engine`, or `-DPLR_USE_SIBLING_ENGINE=ON` for
+`../plr-engine`. To move to a newer engine, change `PLR_ENGINE_COMMIT`; if the engine's
+`conanfile.py` changed, copy its versions into `conanfile.py` here and regenerate `conan.lock`
+the same way as in the engine.
+
 Shaders and presets are read from the source tree at runtime; edit a shader while an app runs and
 it is recompiled (a failed compile keeps the previous version and logs the error).
 
@@ -28,14 +34,19 @@ it is recompiled (a failed compile keeps the previous version and logs the error
 ## Web
 
 All four apps also build for the browser (WebGPU). Requirements and details are in the
-[plr-engine README](../plr-engine/README.md#web-build).
+[plr-engine README](https://github.com/Topxic/plr-engine#web-build).
 
 ```
 source ~/emsdk/emsdk_env.sh && export NAGA_HOME=/path/to/naga
+cmake --build --preset desktop-release --target plr-shaderc   # build-time shader compiler
 ./conan-install-web.sh
-cmake --preset web-release && cmake --build --preset web-release
+cmake --preset web-release -DPLR_SHADERC=$PWD/build/desktop-release/tools/shaderc/plr-shaderc
+cmake --build --preset web-release
 python3 -m http.server -d build/web-release     # then open http://localhost:8000/smoke3d.html
 ```
+
+Each app's bundle (`<app>.html/.js/.wasm/.data`) comes with `<app>.build-info.json`, which records
+the showcases and engine commits it was built from; the portfolio site shows them under each demo.
 
 Controls: right mouse drag orbits, scroll zooms, `F2` switches orbit/free-fly (WASD + Space/Ctrl).
 Parameters live in `<app>/config/*.json` (same format as the old projects).
@@ -49,5 +60,51 @@ Parameters live in `<app>/config/*.json` (same format as the old projects).
 
 ### Not verified
 No reference data was recorded from the old builds (they do not build against current
-EasyOpenGL), so parity was checked visually, not numerically. Solver regression tests belong with
-the WebGPU backend, where two backends can be compared.
+EasyOpenGL), so parity with them was checked visually, not numerically. The render regression
+tests below now guard the current output against changes.
+
+## Testing
+
+`ctest --preset desktop-release` runs two kinds of tests (desktop builds, on by default;
+`-DSHOWCASES_BUILD_TESTS=OFF` skips them):
+
+- **Shader checks** (`ctest -L shader`): every `.vert`, `.frag` and `.comp` of the four apps
+  through SPIR-V to GLSL 430 (desktop) and, when Naga is found, to WGSL (web), so a shader that
+  would only break the web build fails on the desktop.
+- **Render regression tests** (`ctest -L render`): each app runs headless with a fixed frame
+  time, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
+  and smoke3d at frame 60, cloud at 3, pathtracer at 40). `cloud` uses a fixed noise seed in
+  these runs. A change to a solver pass, a shader or a preset that alters the picture fails here.
+
+The render tests need an OpenGL 4.3 context; without a display, run them like CI does on Mesa's
+software renderer, which also rendered the references:
+
+```
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset desktop-release
+```
+
+A failing render test leaves `<app>.actual.png` and `<app>.diff.png` in
+`build/desktop-release/tests/render-tests/<app>/` (CI uploads them). After an intended change,
+regenerate the references with `PLR_UPDATE_GOLDEN=1` set and commit `tests/golden/`. The
+mechanism (frame capture, `plr_add_render_test`) is described in the plr-engine README.
+
+## CI and publishing the demos
+
+`.github/workflows/ci.yml` builds and tests the desktop apps and builds the web bundles on every
+push and pull request. On `main`, once both pass, the `publish-demos` job opens (or updates) a
+pull request on [portfolio-site](https://github.com/Topxic/portfolio-site) that replaces
+`public/demos/` with the new bundles; merging it deploys the site. How the three repositories fit
+together is described in portfolio-site's
+[ARCHITECTURE.md](https://github.com/Topxic/portfolio-site/blob/main/ARCHITECTURE.md).
+
+The job needs a token that may push to portfolio-site. Create it once:
+
+1. GitHub, Settings, Developer settings, Fine-grained personal access tokens, Generate new token.
+2. Repository access: only `Topxic/portfolio-site`. Permissions: Contents read and write, Pull
+   requests read and write.
+3. In this repository: Settings, Secrets and variables, Actions, New repository secret, named
+   `PORTFOLIO_PR_TOKEN`, with the token as its value.
+
+Without the secret the job is skipped with a notice, and the bundles are still available as the
+`web-demos` artifact of each run (sync them by hand with `npm run sync-demos -- <folder>` in
+portfolio-site).
