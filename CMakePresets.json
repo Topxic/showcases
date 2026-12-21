@@ -39,5 +39,14 @@
       "name": "web-release",
       "configurePreset": "web-release"
     }
+  ],
+  "testPresets": [
+    {
+      "name": "desktop-release",
+      "configurePreset": "desktop-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

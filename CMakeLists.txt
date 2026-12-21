@@ -85,3 +85,8 @@ if(TARGET pathtracer)
     find_package(stb REQUIRED)
     target_link_libraries(pathtracer PRIVATE stb::stb)
 endif()
+
+if(SHOWCASES_BUILD_TESTS AND NOT EMSCRIPTEN)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
