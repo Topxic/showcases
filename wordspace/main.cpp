@@ -3,6 +3,7 @@
 // way in; a click compares a word with all others, and k-means finds groups, both live on the embeddings.
 #include "Clusters.h"
 #include "Panels.h"
+#include "Motion.h"
 #include "WordSet.h"
 
 #include "plr/core/Camera.h"
@@ -219,7 +220,12 @@ private:
         glm::vec3 center = orbit_.center(), eye = camera_.eye();
         float distance = glm::distance(eye, center);
 
-        const float factor = std::pow(0.88f, input.scroll()) / input.touchZoom();
+        const float zoom = std::log(0.88f) * input.scroll() - std::log(input.touchZoom());
+        if (zoom != 0) {
+            flight_.reset();
+            turning_ = false;
+        }
+        const float factor = std::exp(motion_.zoom(zoom, dt));
         if (factor != 1) {
             const float wanted = std::clamp(distance * factor, kNearest, 1.6f * kOverview);
             const float f = wanted / distance;
@@ -235,8 +241,6 @@ private:
                 eye = center + view;
             }
             distance = wanted;
-            flight_.reset();
-            turning_ = false;
         }
         if (flight_) {
             const float t = 1 - std::exp(-5 * dt);
@@ -251,14 +255,16 @@ private:
         camera_.setEye(eye);
         orbit_.setCenter(center);
 
-        // The left button turns as well as the right one; zooming is done above.
-        platform::InputState turn = input;
-        const bool left = input.isDown(platform::MouseButton::Left);
-        turn.setMouseButton(platform::MouseButton::Right, left || input.isDown(platform::MouseButton::Right));
-        turn.addTouchZoom(1 / input.touchZoom());
-        if (turn.isDown(platform::MouseButton::Right) || input.touchDragX() != 0 || input.touchDragY() != 0)
-            turning_ = false;
-        if (turning_) turn.addTouchDrag(12.f * dt, 0);
+        // The left button turns as well as the right one.
+        const bool held = input.isDown(platform::MouseButton::Left) || input.isDown(platform::MouseButton::Right);
+        glm::vec2 drag(input.touchDragX(), input.touchDragY());
+        const bool dragging = held || drag != glm::vec2(0);
+        if (held) drag += glm::vec2(input.mouseDeltaX(), input.mouseDeltaY());
+        if (dragging) turning_ = false;
+        glm::vec2 by = motion_.turn(drag, dragging, dt);
+        if (turning_) by.x += 12.f * dt;
+        platform::InputState turn; // nothing but the turn: zooming is done above
+        turn.addTouchDrag(by.x, by.y);
         orbit_.update(camera_, turn, dt);
     }
 
@@ -628,6 +634,7 @@ private:
     core::PerspectiveCamera camera_{{0.35f * kOverview, -0.88f * kOverview, 0.32f * kOverview}, {0, 0, 0}};
     core::OrbitalControls orbit_{0.005f, 0.f, {0, 0, 0}};
     std::optional<Flight> flight_;
+    Motion motion_;
     bool turning_ = true; // slowly, until the first input
 
     std::vector<WordInstance> instances_;
