@@ -1,0 +1,23 @@
+{
+    "low": {
+        "gridResolution": [24, 24, 96],
+        "gridSpacing": 2.0,
+        "totalIterations": 15,
+        "ddaDepth": 150,
+        "renderScale": 0.5
+    },
+    "medium": {
+        "gridResolution": [32, 32, 128],
+        "gridSpacing": 1.5,
+        "totalIterations": 21,
+        "ddaDepth": 200,
+        "renderScale": 0.75
+    },
+    "high": {
+        "gridResolution": [32, 32, 128],
+        "gridSpacing": 1.5,
+        "totalIterations": 21,
+        "ddaDepth": 200,
+        "renderScale": 1.0
+    }
+}

@@ -63,6 +63,7 @@ public:
         cloudProps_ = core::PropertySystem::fromJsonFile(kCloudConfig);
         lightProps_ = core::PropertySystem::fromJsonFile(kLightConfig);
         noiseProps_ = core::PropertySystem::fromJsonFile(kNoiseConfig);
+        quality_.init(device, SHOWCASE_DIR "/config/quality.json", {&cloudProps_, &lightProps_});
         cameraPanel_.applyDefaults(camera_, orbit_, free_);
         // Fresh noise every launch; not exposed in the GUI. Fixed in render tests.
         const int seed = showcase::deterministicRun()
@@ -167,13 +168,13 @@ public:
     }
 
     void onGui() override {
+        showcase::performancePanel(dt_, quality_);
         configPanel("Cloud", cloudProps_, kCloudConfig, {10, 170});
         configPanel("Light", lightProps_, kLightConfig, {320, 170});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         noisePreviewPanel();
-        showcase::fpsPanel(dt_);
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
-        if (size.x > 0 && size.y > 0) pendingViewport_ = size;
+        if (size.x > 0 && size.y > 0) pendingViewport_ = quality_.renderSize(size);
     }
 
     void onUpdate(float dt, const platform::InputState& input) override {
@@ -442,6 +443,7 @@ private:
 
     rhi::Device* device_ = nullptr;
     core::PropertySystem cloudProps_, lightProps_, noiseProps_, frame_;
+    showcase::QualityControl quality_;
     shader::BlockInfo noiseBlock_, cloudParamsBlock_, lightParamsBlock_, frameBlock_;
 
     core::PerspectiveCamera camera_{{3, 2.8, 0.5}, {0, 0, 0}}; // replaced by kCameraConfig in onInit
