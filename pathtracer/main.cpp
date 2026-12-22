@@ -6,6 +6,7 @@
 // and the selection is moved, rotated and scaled together with a transform gizmo, or copied and
 // pasted with Ctrl+C / Ctrl+V.
 #include "CameraPanel.h"
+#include "FragmentPass.h"
 #include "Panels.h"
 #include "Scene.h"
 
@@ -40,7 +41,8 @@ using namespace plr;
 
 namespace {
 
-constexpr glm::uvec2 kWorkgroup{16, 16}; // matches calculateScene.comp (256 invocations)
+constexpr size_t kMaxUniformObjects = 128; // MAX_OBJECTS in common.glsl
+constexpr glm::uvec2 kWorkgroup{16, 16}; // matches pathtracer.comp (256 invocations)
 
 enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3 };
 
@@ -86,25 +88,42 @@ public:
         // the accumulation image through a read-only layout.
         using S = rhi::ShaderStage;
         using T = rhi::BindingType;
-        computeLayout_ = device.createBindGroupLayout(
-            {{{kParams, T::UniformBuffer, S::Compute, false},
-              {kFrame, T::UniformBuffer, S::Compute, false},
-              {kImage, T::StorageBuffer, S::Compute, false},
-              {kObjects, T::ReadOnlyStorageBuffer, S::Compute, false}}});
-        renderLayout_ = device.createBindGroupLayout(
-            {{{kFrame, T::UniformBuffer, S::Fragment, false},
-              {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
-
-        calculate_ = std::make_unique<shader::ReloadableComputePipeline>(
-            device, shaders + "pathtracer.comp", includes,
-            std::vector<rhi::BindGroupLayout*>{computeLayout_.get()});
+        // Without compute shaders and storage buffers (WebGL 2) a fragment shader does the same
+        // work: the image is two textures, the last one read while the next one is written.
+        useCompute_ = device.features().compute;
+        if (useCompute_) {
+            traceLayout_ = device.createBindGroupLayout(
+                {{{kParams, T::UniformBuffer, S::Compute, false},
+                  {kFrame, T::UniformBuffer, S::Compute, false},
+                  {kImage, T::StorageBuffer, S::Compute, false},
+                  {kObjects, T::ReadOnlyStorageBuffer, S::Compute, false}}});
+            renderLayout_ = device.createBindGroupLayout(
+                {{{kFrame, T::UniformBuffer, S::Fragment, false},
+                  {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
+            calculate_ = std::make_unique<shader::ReloadableComputePipeline>(
+                device, shaders + "pathtracer.comp", includes,
+                std::vector<rhi::BindGroupLayout*>{traceLayout_.get()});
+        } else {
+            traceLayout_ = device.createBindGroupLayout(
+                {{{kParams, T::UniformBuffer, S::Fragment, false},
+                  {kFrame, T::UniformBuffer, S::Fragment, false},
+                  showcase::fetchedTexture(kImage),
+                  {kObjects, T::UniformBuffer, S::Fragment, false}}});
+            renderLayout_ = device.createBindGroupLayout(
+                {{{kFrame, T::UniformBuffer, S::Fragment, false}, showcase::fetchedTexture(kImage)}});
+            trace_ = showcase::fragmentPipeline(device, shaders, "webgl/pathtracer.frag", *traceLayout_,
+                                                rhi::Format::RGBA32Float, "screenquad.vert");
+            objectCapacity_ = kMaxUniformObjects;
+            objectsBuffer_ = uniform(objectCapacity_ * sizeof(GpuSdfObject), "scene objects");
+        }
         rhi::RenderPipelineDesc rp;
         rp.bindGroupLayouts = {renderLayout_.get()};
         rp.colorFormats = {rhi::Format::RGBA8Unorm};
         render_ = std::make_unique<shader::ReloadableRenderPipeline>(
-            device, shaders + "screenquad.vert", shaders + "screenquad.frag", includes, rp);
+            device, shaders + "screenquad.vert",
+            shaders + (useCompute_ ? "screenquad.frag" : "webgl/screenquad.frag"), includes, rp);
 
-        for (const auto& b : calculate_->blocks()) {
+        for (const auto& b : useCompute_ ? calculate_->blocks() : trace_->fragmentBlocks()) {
             if (b.set == 0 && b.binding == kParams) paramsBlock_ = b;
             if (b.set == 0 && b.binding == kFrame) frameBlock_ = b;
         }
@@ -164,7 +183,7 @@ public:
         if (camera_.eye() != eye || camera_.center() != center) 
             update_ = true;
 
-        const bool reloaded = calculate_->update() | render_->update();
+        const bool reloaded = (useCompute_ ? calculate_->update() : trace_->update()) | render_->update();
         if (reloaded || update_) 
             reset();
 
@@ -182,18 +201,20 @@ public:
         frame_.set<glm::vec3>("cameraPosition", camera_.eye());
         frame_.set<glm::vec3>("cameraDirection", glm::normalize(camera_.center() - camera_.eye()));
         frame_.set<int>("frameCounter", iteration_);
-        frame_.set<int>("objectCount", int(objects_.size()));
+        frame_.set<int>("objectCount", int(uploadObjects())); // may replace the buffer and the bind group
         frame_.set<float>("autoFocalDepth", autoFocalDepth());
-        uploadObjects(); // may replace the buffer and the bind group
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
         device_->writeBuffer(*frameBuffer_, 0, frame);
 
         auto encoder = device_->createCommandEncoder();
-        {
+        if (!useCompute_) {
+            showcase::fragmentPass(*encoder, *trace_, *traceGroups_[current_], *imageTextures_[current_ ^ 1]);
+            current_ ^= 1;
+        } else {
             auto pass = encoder->beginComputePass();
             pass->setPipeline(calculate_->pipeline());
-            pass->setBindGroup(0, *computeGroup_);
+            pass->setBindGroup(0, *traceGroups_[0]);
             // One tile of the image per dispatch; pathtracer.comp picks which one from the frame
             // counter and steps through them, so every pixel is sampled once per cycle. A tile
             // wider or taller than the image would only add invocations that find themselves
@@ -212,7 +233,7 @@ public:
             desc.colorAttachments = {{color_.get(), rhi::LoadOp::Clear, {0.f, 0.f, 0.f, 1.f}}};
             auto pass = encoder->beginRenderPass(desc);
             pass->setPipeline(render_->pipeline());
-            pass->setBindGroup(0, *renderGroup_);
+            pass->setBindGroup(0, *renderGroups_[current_]);
             pass->draw(3);
             pass->end();
         }
@@ -604,15 +625,21 @@ private:
     }
 
     /// Uploads the scene objects. The buffer grows with the scene and is never empty (zero-sized
-    /// bindings are invalid).
-    void uploadObjects() {
+    /// bindings are invalid). As a uniform buffer it has a fixed size, and what does not fit is not
+    /// drawn. Returns the number of objects in it.
+    size_t uploadObjects() {
         std::vector<GpuSdfObject> gpu;
         gpu.reserve(objects_.size());
         for (const SceneObject& o : objects_) gpu.push_back(pathtracer::toGpu(o));
+        if (!useCompute_ && gpu.size() > objectCapacity_) {
+            warnOnce("WebGL 2 draws only the first " + std::to_string(objectCapacity_) + " objects");
+            gpu.resize(objectCapacity_);
+        }
         if (ensureCapacity(objectsBuffer_, objectCapacity_, gpu.size(), sizeof(GpuSdfObject),
                            "scene objects"))
-            rebuildComputeGroup();
+            rebuildTraceGroups();
         if (!gpu.empty()) device_->writeBuffer(*objectsBuffer_, 0, std::as_bytes(std::span(gpu)));
+        return gpu.size();
     }
 
     /// Grows `buffer` (by doubling) to hold `count` elements; returns true if it was replaced.
@@ -626,15 +653,23 @@ private:
         return true;
     }
 
-    void rebuildComputeGroup() {
-        if (!image_ || !objectsBuffer_) return;
-        rhi::BindGroupDesc compute;
-        compute.layout = computeLayout_.get();
-        compute.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
-                           {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
-                           {kImage, image_.get(), 0, 0},
-                           {kObjects, objectsBuffer_.get(), 0, 0}};
-        computeGroup_ = device_->createBindGroup(compute);
+    /// The accumulation image as a binding: the buffer, or the texture that holds it when `current_` is i.
+    rhi::BindGroupEntry imageEntry(int i) {
+        if (useCompute_) return {kImage, image_.get(), 0, 0};
+        return {kImage, nullptr, 0, 0, imageTextures_[i].get()};
+    }
+
+    void rebuildTraceGroups() {
+        if ((useCompute_ && !image_) || (!useCompute_ && !imageTextures_[0]) || !objectsBuffer_) return;
+        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) {
+            rhi::BindGroupDesc trace;
+            trace.layout = traceLayout_.get();
+            trace.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
+                             {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
+                             imageEntry(i),
+                             {kObjects, objectsBuffer_.get(), 0, 0}};
+            traceGroups_[i] = device_->createBindGroup(trace);
+        }
     }
 
     float time_() const {
@@ -646,26 +681,48 @@ private:
                                       rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, label});
     }
 
-    /// Clears the accumulation buffer and redraws the preview.
+    /// Clears the accumulation image and redraws the preview.
     void reset() {
         iteration_ = 0;
         update_ = true;
+        if (!useCompute_) {
+            rhi::RenderPassDesc clear;
+            clear.colorAttachments = {{imageTextures_[current_].get(), rhi::LoadOp::Clear, {0, 0, 0, 0}}};
+            auto encoder = device_->createCommandEncoder();
+            encoder->beginRenderPass(clear)->end();
+            device_->submit(*encoder);
+            return;
+        }
         std::vector<float> zeros(uint64_t(size_.x) * size_.y * 4, 0.f);
         device_->writeBuffer(*image_, 0, std::as_bytes(std::span(zeros)));
     }
 
     void resizeImage(glm::uvec2 size) {
         size_ = pendingSize_ = size;
-        image_ = device_->createBuffer({uint64_t(size.x) * size.y * 4 * sizeof(float),
-                                        rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst |
-                                            rhi::BufferUsage::CopySrc,
-                                        "accumulation image"});
-        rebuildComputeGroup();
-        rhi::BindGroupDesc render;
-        render.layout = renderLayout_.get();
-        render.entries = {{kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
-                          {kImage, image_.get(), 0, 0}};
-        renderGroup_ = device_->createBindGroup(render);
+        if (useCompute_) {
+            image_ = device_->createBuffer({uint64_t(size.x) * size.y * 4 * sizeof(float),
+                                            rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst |
+                                                rhi::BufferUsage::CopySrc,
+                                            "accumulation image"});
+        } else {
+            for (auto& texture : imageTextures_) {
+                rhi::TextureDesc td;
+                td.width = size.x;
+                td.height = size.y;
+                td.format = rhi::Format::RGBA32Float;
+                td.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::Sampled |
+                           rhi::TextureUsage::CopySrc;
+                td.label = "accumulation image";
+                texture = device_->createTexture(td);
+            }
+        }
+        rebuildTraceGroups();
+        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) {
+            rhi::BindGroupDesc render;
+            render.layout = renderLayout_.get();
+            render.entries = {{kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()}, imageEntry(i)};
+            renderGroups_[i] = device_->createBindGroup(render);
+        }
 
         if (color_) retired_.push_back(std::move(color_));
         rhi::TextureDesc td;
@@ -678,7 +735,7 @@ private:
         reset();
     }
 
-    /// Asynchronous readback of the accumulation buffer, written as PNG when it arrives.
+    /// Asynchronous readback of the accumulation image, written as PNG when it arrives.
     void savePicture() {
         const glm::uvec2 size = size_;
         char name[64];
@@ -686,43 +743,45 @@ private:
         std::strftime(name, sizeof name, "pathtracer_%Y-%m-%d_%H-%M-%S.png", std::localtime(&now));
         const std::string file = name;
         std::printf("[pathtracer] saving %s ...\n", name);
-        device_->readBufferAsync(
-            *image_, 0, uint64_t(size.x) * size.y * 4 * sizeof(float),
-            [size, file](std::span<const std::byte> bytes) {
-                const auto* pixels = reinterpret_cast<const float*>(bytes.data());
-                std::vector<unsigned char> rgb(uint64_t(size.x) * size.y * 3);
-                for (uint64_t i = 0; i < uint64_t(size.x) * size.y; ++i)
-                    for (int c = 0; c < 3; ++c)
-                        rgb[3 * i + c] = static_cast<unsigned char>(
-                            std::clamp(pixels[4 * i + c], 0.f, 1.f) * 255.f + 0.5f);
+        auto write = [size, file](std::span<const std::byte> bytes) {
+            const auto* pixels = reinterpret_cast<const float*>(bytes.data());
+            std::vector<unsigned char> rgb(uint64_t(size.x) * size.y * 3);
+            for (uint64_t i = 0; i < uint64_t(size.x) * size.y; ++i)
+                for (int c = 0; c < 3; ++c)
+                    rgb[3 * i + c] = static_cast<unsigned char>(
+                        std::clamp(pixels[4 * i + c], 0.f, 1.f) * 255.f + 0.5f);
 #ifdef __EMSCRIPTEN__
-                // No file system in the browser: encode in memory and trigger a download.
-                std::vector<unsigned char> png;
-                const bool ok = stbi_write_png_to_func(
-                                    [](void* ctx, void* data, int n) {
-                                        auto* out = static_cast<std::vector<unsigned char>*>(ctx);
-                                        out->insert(out->end(), static_cast<unsigned char*>(data),
-                                                    static_cast<unsigned char*>(data) + n);
-                                    },
-                                    &png, int(size.x), int(size.y), 3, rgb.data(), int(size.x) * 3) != 0;
-                if (ok) {
-                    EM_ASM({
-                        const bytes = HEAPU8.slice($0, $0 + $1);
-                        const url = URL.createObjectURL(new Blob([bytes], {type : 'image/png'}));
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = UTF8ToString($2);
-                        a.click();
-                        setTimeout(() => URL.revokeObjectURL(url), 1000);
-                    }, png.data(), int(png.size()), file.c_str());
-                }
+            // No file system in the browser: encode in memory and trigger a download.
+            std::vector<unsigned char> png;
+            const bool ok = stbi_write_png_to_func(
+                                [](void* ctx, void* data, int n) {
+                                    auto* out = static_cast<std::vector<unsigned char>*>(ctx);
+                                    out->insert(out->end(), static_cast<unsigned char*>(data),
+                                                static_cast<unsigned char*>(data) + n);
+                                },
+                                &png, int(size.x), int(size.y), 3, rgb.data(), int(size.x) * 3) != 0;
+            if (ok) {
+                EM_ASM({
+                    const bytes = HEAPU8.slice($0, $0 + $1);
+                    const url = URL.createObjectURL(new Blob([bytes], {type : 'image/png'}));
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = UTF8ToString($2);
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }, png.data(), int(png.size()), file.c_str());
+            }
 #else
-                const bool ok = stbi_write_png(file.c_str(), int(size.x), int(size.y), 3, rgb.data(),
-                                               int(size.x) * 3) != 0;
+            const bool ok = stbi_write_png(file.c_str(), int(size.x), int(size.y), 3, rgb.data(),
+                                           int(size.x) * 3) != 0;
 #endif
-                std::printf(ok ? "[pathtracer] saved %s\n" : "[pathtracer] failed to save %s\n",
-                            file.c_str());
-            });
+            std::printf(ok ? "[pathtracer] saved %s\n" : "[pathtracer] failed to save %s\n",
+                        file.c_str());
+        };
+        if (useCompute_)
+            device_->readBufferAsync(*image_, 0, uint64_t(size.x) * size.y * 4 * sizeof(float), write);
+        else
+            device_->readTextureAsync(*imageTextures_[current_], write);
     }
 
     void warnOnce(const std::string& message) {
@@ -756,11 +815,14 @@ private:
     bool snapEnabled_ = false;
     glm::vec3 snap_{0.25f};
 
-    std::unique_ptr<rhi::BindGroupLayout> computeLayout_, renderLayout_;
+    bool useCompute_ = true;
+    std::unique_ptr<rhi::BindGroupLayout> traceLayout_, renderLayout_;
     std::unique_ptr<shader::ReloadableComputePipeline> calculate_;
-    std::unique_ptr<shader::ReloadableRenderPipeline> render_;
+    std::unique_ptr<shader::ReloadableRenderPipeline> trace_, render_; // trace_ replaces calculate_ without compute
     std::unique_ptr<rhi::Buffer> paramsBuffer_, frameBuffer_, image_, objectsBuffer_;
-    std::unique_ptr<rhi::BindGroup> computeGroup_, renderGroup_;
+    std::unique_ptr<rhi::Texture> imageTextures_[2]; // replace image_ without compute
+    int current_ = 0; // which of the two holds the image
+    std::unique_ptr<rhi::BindGroup> traceGroups_[2], renderGroups_[2];
 
     std::unique_ptr<rhi::Texture> color_;
     std::vector<std::unique_ptr<rhi::Texture>> retired_;

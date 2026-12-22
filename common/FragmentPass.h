@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -25,15 +26,16 @@ inline void fragmentPass(plr::rhi::CommandEncoder& encoder, plr::shader::Reloada
     pass->end();
 }
 
-/// Pipeline for fragmentPass. `shaders` is the app's shader folder, whose quad.vert it uses.
+/// Pipeline for fragmentPass. `shaders` is the app's shader folder, `vertex` its full-screen triangle.
 inline std::unique_ptr<plr::shader::ReloadableRenderPipeline>
 fragmentPipeline(plr::rhi::Device& device, const std::string& shaders, const char* fragment,
-                 plr::rhi::BindGroupLayout& layout, plr::rhi::Format format) {
+                 plr::rhi::BindGroupLayout& layout, plr::rhi::Format format,
+                 const char* vertex = "quad.vert") {
     plr::rhi::RenderPipelineDesc desc;
     desc.bindGroupLayouts = {&layout};
     desc.colorFormats = {format};
     return std::make_unique<plr::shader::ReloadableRenderPipeline>(
-        device, shaders + "quad.vert", shaders + fragment, std::vector<std::filesystem::path>{shaders}, desc);
+        device, shaders + vertex, shaders + fragment, std::vector<std::filesystem::path>{shaders}, desc);
 }
 
 /// Layout entry for a texture that is read with texelFetch; 32-bit float formats allow no more.
