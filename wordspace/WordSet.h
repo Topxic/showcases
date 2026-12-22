@@ -123,24 +123,4 @@ inline std::vector<int> nearest(const std::vector<float>& similarities, int word
     return order;
 }
 
-/// Which words can be seen from where: `fromAfar` words from the distance `overview`, and more of
-/// the less frequent ones the closer the camera gets.
-struct Reveal {
-    float overview = 14;
-    float fromAfar = 900;
-
-    /// The distance within which the word with this frequency rank (0 = most frequent) is drawn.
-    float distance(int rank) const { return overview * std::pow(fromAfar / float(rank + 1), 1.f / kGrowth); }
-    /// 0 = hidden, 1 = full size; words grow in over the last fifth. The shader does the same.
-    static float visibility(float distanceToCamera, float reveal) {
-        const float t = std::clamp((reveal - distanceToCamera) / (0.2f * reveal), 0.f, 1.f);
-        return t * t * (3 - 2 * t);
-    }
-
-private:
-    /// Half the distance shows 2^kGrowth times as many words. A bit less than 3, by which the
-    /// space in view shrinks, so that the picture gets calmer towards single words.
-    static constexpr float kGrowth = 2.4f;
-};
-
 } // namespace wordspace

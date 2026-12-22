@@ -1,9 +1,10 @@
 // Word Space: 20,000 English words as points in 3D, placed by a language model's embeddings so that
-// words used in similar contexts are close together. Common words show from afar and rarer ones on the
-// way in; a click compares a word with all others, and k-means finds groups, both live on the embeddings.
+// words used in similar contexts are close together. From afar the most common word of a region stands for
+// all words there, as an orb that glows with their number and splits up on the way in; a click compares a word with all others, and k-means finds groups, both live on the embeddings.
 #include "Clusters.h"
-#include "Panels.h"
+#include "Merging.h"
 #include "Motion.h"
+#include "Panels.h"
 #include "WordSet.h"
 
 #include "plr/core/Camera.h"
@@ -53,16 +54,17 @@ glm::vec3 similarityColor(float similarity) {
 
 ImU32 color(glm::vec3 c, float alpha = 1) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, alpha)); }
 
-struct WordInstance { // vertex attributes of word.vert
+struct Orb { // vertex attributes of orb.vert
     glm::vec3 position;
-    float reveal;
+    float radius;
     glm::vec3 color;
-    float size;
+    float emittance;
+    float opacity;
 };
 
-struct ViewBlock { // View in word.vert
+struct ViewBlock { // view.glsl
     glm::mat4 viewProjection;
-    glm::vec4 eye, pixel, fog, background;
+    glm::vec4 eye, pixel;
 };
 
 class WordSpaceApp final : public platform::App {
@@ -77,26 +79,27 @@ public:
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/viewProperties.json");
         quality_.init(device, SHOWCASE_DIR "/config/quality.json", {&properties_});
 
-        instances_.resize(words_.size());
+        points_.resize(words_.size());
         labels_.assign(words_.size(), 0.f);
-        for (int i = 0; i < words_.size(); ++i)
-            instances_[i] = {words_.position(i), 0.f, kUnassigned, 1.f};
+        for (int i = 0; i < words_.size(); ++i) points_[i].position = words_.position(i);
 
-        layout_ = device.createBindGroupLayout(
-            {{{0, rhi::BindingType::UniformBuffer, rhi::ShaderStage::Vertex, false}}});
+        layout_ = device.createBindGroupLayout({{{0, rhi::BindingType::UniformBuffer,
+                                                  rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment, false}}});
+        const std::string shaders = SHOWCASE_DIR "/shaders/";
+        const std::vector<std::filesystem::path> includes{shaders};
         rhi::RenderPipelineDesc desc;
         desc.bindGroupLayouts = {layout_.get()};
-        desc.vertexBuffers = {{sizeof(WordInstance), /*perInstance=*/true,
-                               {{0, rhi::Format::RGBA32Float, 0}, {1, rhi::Format::RGBA32Float, 16}}}};
         desc.colorFormats = {rhi::Format::RGBA8Unorm};
-        desc.depthFormat = rhi::Format::Depth32Float;
-        desc.blendEnabled = true; // for the smooth edge
-        const std::string shaders = SHOWCASE_DIR "/shaders/";
-        pipeline_ = std::make_unique<shader::ReloadableRenderPipeline>(
-            device, shaders + "word.vert", shaders + "word.frag", std::vector<std::filesystem::path>{shaders}, desc);
+        desc.blendEnabled = true;
+        desc.vertexBuffers = {{sizeof(Orb), /*perInstance=*/true,
+                               {{0, rhi::Format::RGBA32Float, offsetof(Orb, position)},
+                                {1, rhi::Format::RGBA32Float, offsetof(Orb, color)},
+                                {2, rhi::Format::R32Float, offsetof(Orb, opacity)}}}};
+        orbPipeline_ = std::make_unique<shader::ReloadableRenderPipeline>(device, shaders + "orb.vert",
+                                                                          shaders + "orb.frag", includes, desc);
 
-        instanceBuffer_ = device.createBuffer({instances_.size() * sizeof(WordInstance),
-                                               rhi::BufferUsage::Vertex | rhi::BufferUsage::CopyDst, "words"});
+        orbBuffer_ = device.createBuffer({size_t(words_.size()) * sizeof(Orb),
+                                          rhi::BufferUsage::Vertex | rhi::BufferUsage::CopyDst, "orbs"});
         viewBuffer_ = device.createBuffer(
             {sizeof(ViewBlock), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "view"});
         rhi::BindGroupDesc group;
@@ -119,7 +122,7 @@ public:
         ui::propertyPanel("View", properties_, {10, 170 + wordHeight + clusterHeight},
                           {310, height - wordHeight - clusterHeight}, [this] {
                               ImGui::SameLine();
-                              if (ImGui::Button("Whole cloud")) showAll();
+                              if (ImGui::Button("Show all")) showAll();
                           });
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
@@ -133,7 +136,7 @@ public:
     void onUpdate(float dt, const platform::InputState& input) override {
         dt_ = dt;
         retired_.clear(); // ImGui has finished with last frame's textures
-        pipeline_->update();
+        orbPipeline_->update();
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
 
         const int count = std::min(properties_.get<int>("wordCount"), words_.size());
@@ -142,35 +145,32 @@ public:
             else if (selected_ >= 0) select(selected_, /*fly=*/false);
             cluster();
         }
-        clusters_.step(kWordsPerFrame);
+        // Which words may merge depends on their cluster while only one is shown.
+        if (clusters_.step(kWordsPerFrame) && only_ >= 0) merge();
         moveCamera(dt, input);
         updateWords(dt);
     }
 
     void onRender() override {
-        const float distance = glm::distance(camera_.eye(), camera_.center());
         ViewBlock view;
         view.viewProjection = viewProjection();
-        // The size is given for a picture as large as on screen.
-        const float scale = sceneSize_.y > 0 ? float(viewport_.y) / sceneSize_.y : 1.f;
-        view.eye = glm::vec4(camera_.eye(), properties_.get<float>("pointSize") * scale);
+        view.eye = glm::vec4(camera_.eye(), glm::distance(camera_.eye(), camera_.center()));
         view.pixel = glm::vec4(2.f / glm::vec2(viewport_), 0, 0);
-        view.fog = glm::vec4(distance, fogDepth(distance), 0, 0);
-        view.background = glm::vec4(kBackground, 1);
         device_->writeBuffer(*viewBuffer_, 0, std::as_bytes(std::span(&view, 1)));
-        if (dirty_) device_->writeBuffer(*instanceBuffer_, 0, std::as_bytes(std::span(instances_)));
-        dirty_ = false;
+        collectOrbs();
+        if (!orbs_.empty()) device_->writeBuffer(*orbBuffer_, 0, std::as_bytes(std::span(orbs_)));
 
         auto encoder = device_->createCommandEncoder();
         rhi::RenderPassDesc desc;
         desc.colorAttachments = {
             {color_.get(), rhi::LoadOp::Clear, {kBackground.x, kBackground.y, kBackground.z, 1.f}}};
-        desc.depth = depth_.get();
         auto pass = encoder->beginRenderPass(desc);
-        pass->setPipeline(pipeline_->pipeline());
-        pass->setBindGroup(0, *bindGroup_);
-        pass->setVertexBuffer(0, *instanceBuffer_);
-        pass->draw(6, uint32_t(clusters_.words()));
+        if (!orbs_.empty()) {
+            pass->setPipeline(orbPipeline_->pipeline());
+            pass->setBindGroup(0, *bindGroup_);
+            pass->setVertexBuffer(0, *orbBuffer_);
+            pass->draw(6, uint32_t(orbs_.size()));
+        }
         pass->end();
         device_->submit(*encoder);
     }
@@ -181,6 +181,23 @@ private:
     void cluster() { // starts over; onUpdate does the work
         only_ = -1;
         clusters_.start(words_, std::min(properties_.get<int>("wordCount"), words_.size()), clusterCount_, seed_);
+        merge();
+    }
+
+    /// Finds out anew which words can stand for which others. While one cluster is shown alone, its
+    /// words do not disappear in others.
+    void merge() {
+        std::vector<glm::vec3> positions(clusters_.words());
+        std::vector<uint8_t> groups;
+        for (int i = 0; i < clusters_.words(); ++i) positions[i] = target(i);
+        if (only_ >= 0)
+            for (int i = 0; i < clusters_.words(); ++i) groups.push_back(clusters_.of(i) == only_);
+        merging_.build(positions, groups);
+    }
+    void showOnly(int cluster) {
+        if (cluster == only_) return;
+        only_ = cluster;
+        merge();
     }
 
     void select(int word, bool fly = true) {
@@ -191,7 +208,7 @@ private:
         const int count = std::min(properties_.get<int>("wordCount"), words_.size());
         similarities_ = words_.similarities(word, count);
         neighbours_ = nearest(similarities_, word, kNeighbours);
-        only_ = -1;
+        showOnly(-1);
         if (fly) flyTo(target(word), std::min(glm::distance(camera_.eye(), camera_.center()), 5.f));
     }
 
@@ -201,12 +218,13 @@ private:
     }
     void showAll() {
         select(-1);
-        only_ = -1;
+        showOnly(-1);
         flyTo(glm::vec3(0), kOverview);
     }
 
     void arrange(bool mainDirections) {
         mainDirections_ = mainDirections;
+        merge();
         if (selected_ >= 0) flyTo(target(selected_), glm::distance(camera_.eye(), camera_.center()));
         else flyTo(glm::vec3(0), kOverview);
     }
@@ -271,7 +289,7 @@ private:
     /// Where zooming in leads: the word under the pointer, else the point under it that is as far
     /// away as the middle of the picture.
     glm::vec3 zoomPivot(glm::vec3 center) const {
-        if (hovered_ >= 0) return instances_[hovered_].position;
+        if (hovered_ >= 0) return points_[hovered_].position;
         if (!pointer_) return center;
         const glm::vec3 forward = glm::normalize(center - camera_.eye());
         const glm::vec3 right = glm::normalize(glm::cross(forward, camera_.up())), up = glm::cross(right, forward);
@@ -284,40 +302,85 @@ private:
         return word == selected_ || std::find(neighbours_.begin(), neighbours_.end(), word) != neighbours_.end();
     }
 
-    /// Moves position, colour and size of every word towards what they should be now.
-    void updateWords(float dt) {
-        const Reveal reveal{kOverview, float(properties_.get<int>("wordsFromAfar"))};
-        const float t = 1 - std::exp(-7 * dt), slow = 1 - std::exp(-3 * dt);
-        auto approach = [&](auto& value, auto wanted, float by) {
-            const auto difference = wanted - value;
-            if (glm::length(difference) == 0) return;
-            value = glm::length(difference) < 1e-3f ? wanted : value + difference * by;
-            dirty_ = true;
-        };
-        for (int i = 0; i < clusters_.words(); ++i) {
-            WordInstance& w = instances_[i];
-            glm::vec3 wanted = kUnassigned;
-            float size = 1, distance = reveal.distance(i);
-            const int c = clusters_.of(i);
-            if (selected_ >= 0) {
-                wanted = similarityColor(i < int(similarities_.size()) ? similarities_[i] : 0.f);
-            } else if (colorClusters_ && c >= 0) {
-                wanted = kHues[clusters_[c].hue];
-                if (only_ >= 0 && c != only_) wanted = glm::mix(kBackground, wanted, 0.12f), size = 0.7f;
-                if (only_ >= 0 && c == only_) distance *= 1.8f; // show more of what was asked for
-            }
-            if (w.reveal != distance) w.reveal = distance, dirty_ = true;
-            approach(w.position, target(i), slow);
-            approach(w.color, wanted, t);
-            approach(w.size, size, t);
-        }
-        for (const int i : neighbours_) emphasize(i, 1.7f);
-        if (selected_ >= 0) emphasize(selected_, 2.4f);
+    /// Pixels on screen per unit at a distance of 1.
+    float focalLength() const {
+        return 0.5f * sceneSize_.y / std::tan(glm::radians(camera_.fovDegrees()) / 2);
     }
-    void emphasize(int word, float size) { // whatever the zoom
-        instances_[word].reveal = 1000;
-        instances_[word].size = size;
-        dirty_ = true;
+
+    /// Splits and merges the orbs for the current distance, and moves everything smoothly to where
+    /// it should be.
+    void updateWords(float dt) {
+        const float fast = 1 - std::exp(-10 * dt), t = 1 - std::exp(-7 * dt);
+        const float focal = focalLength(), mergeBelow = properties_.get<float>("mergeDistance");
+        const int n = clusters_.words();
+        apart_.resize(n);
+        light_.resize(n);
+        for (int i = 0; i < n; ++i) { // parents come before their children
+            Point& p = points_[i];
+            const int parent = merging_.parent(i);
+            const glm::vec3 own = target(i);
+            float apart = 1;
+            if (parent >= 0 && !highlighted(i))
+                apart = Merging::apart(merging_.gap(i) * focal / std::max(glm::distance(own, camera_.eye()), 0.01f),
+                                       mergeBelow);
+            p.apart += (apart - p.apart) * fast;
+            if (std::abs(apart - p.apart) < 1e-3f) p.apart = apart;
+            apart_[i] = p.apart;
+            // On the way it comes out of its parent.
+            const glm::vec3 place = parent >= 0 ? glm::mix(points_[parent].position, own, p.apart) : own;
+            p.position += (place - p.position) * fast;
+
+            glm::vec3 color = kUnassigned;
+            float opacity = 1;
+            const int c = clusters_.of(i);
+            if (selected_ >= 0) color = similarityColor(i < int(similarities_.size()) ? similarities_[i] : 0.f);
+            else if (colorClusters_ && c >= 0) color = kHues[clusters_[c].hue];
+            if (only_ >= 0 && c != only_) opacity = 0.1f;
+            p.color += (color - p.color) * t;
+            p.opacity += (opacity - p.opacity) * t;
+            light_[i] = p.color;
+        }
+        merging_.count(apart_, count_);
+        // The light of an orb is that of all its words.
+        for (int i = n - 1; i >= 0; --i)
+            if (const int parent = merging_.parent(i); parent >= 0) {
+                light_[parent] += light_[i] * (1 - apart_[i]);
+                light_[i] *= apart_[i];
+            }
+    }
+
+    /// 0 for one word to 1 for a thousand and more: we see brightness in ratios.
+    float emittance(int word) const {
+        return std::clamp(std::log2(std::max(count_[word], 1.f)) / 10.f, 0.f, 1.f);
+    }
+
+    /// Everything that can be seen, far ones first, because near ones shine over them.
+    void collectOrbs() {
+        order_.clear();
+        for (int i = 0; i < clusters_.words(); ++i)
+            if (apart_[i] > 0.02f) order_.push_back({-glm::distance(points_[i].position, camera_.eye()), i});
+        std::sort(order_.begin(), order_.end());
+        const float middle = glm::distance(camera_.eye(), camera_.center());
+        // Sizes are given for a picture as large as on screen.
+        const float scale = sceneSize_.y > 0 ? float(viewport_.y) / sceneSize_.y : 1.f;
+        orbs_.clear();
+        for (const auto& [distance, i] : order_) {
+            const Point& p = points_[i];
+            const float far = std::clamp((-distance - middle) / fogDepth(middle), 0.f, 1.f);
+            // Its own colour for the word that names it, and the mixture for the ones inside.
+            const glm::vec3 inside = light_[i] / std::max(count_[i], 1e-3f);
+            orbs_.push_back({p.position, scale * radius(i, -distance), glm::mix(inside, p.color, 0.6f), emittance(i),
+                             std::min(p.apart * 1.5f, 1.f) * p.opacity * (1 - 0.7f * far)});
+        }
+    }
+
+    /// Of the core of an orb, in pixels on screen.
+    float radius(int word, float distance) const {
+        // Weaker than real perspective, so that near orbs do not cover the picture.
+        const float middle = glm::distance(camera_.center(), camera_.eye());
+        const float perspective = std::clamp(std::pow(middle / std::max(distance, 1e-3f), 0.5f), 0.5f, 2.2f);
+        const float emphasis = word == selected_ ? 1.6f : highlighted(word) ? 1.3f : 1.f;
+        return properties_.get<float>("pointSize") * (1 + 2.4f * emittance(word)) * emphasis * perspective;
     }
 
     // ---- Drawing over the scene ---------------------------------------------------------------
@@ -328,24 +391,18 @@ private:
 
     struct Projected {
         glm::vec2 at;
-        float radius;  // of the point
+        float radius;   // of the core
         float distance; // to the camera
-        float visible; // 0 to 1
-        bool inside;   // the picture
+        float visible;  // 0 to 1
+        bool inside;    // the picture
     };
 
-    /// Where word.vert puts a point, in screen coordinates.
-    Projected project(const glm::mat4& matrix, glm::vec3 position, float reveal, float size) const {
+    Projected project(const glm::mat4& matrix, glm::vec3 position) const {
         const glm::vec4 clip = matrix * glm::vec4(position, 1);
         if (clip.w <= camera_.nearPlane()) return {{}, 0, 0, 0, false};
         const glm::vec2 ndc = glm::vec2(clip) / clip.w;
-        const float toCamera = glm::distance(position, camera_.eye());
-        const float middle = glm::distance(camera_.center(), camera_.eye());
-        const float visible = Reveal::visibility(toCamera, reveal);
-        const float perspective = std::clamp(std::pow(middle / toCamera, 0.6f), 0.45f, 3.f);
-        return {sceneMin_ + sceneSize_ * glm::vec2(0.5f + 0.5f * ndc.x, 0.5f - 0.5f * ndc.y),
-                properties_.get<float>("pointSize") * size * visible * perspective, toCamera, visible,
-                std::abs(ndc.x) < 1 && std::abs(ndc.y) < 1};
+        return {sceneMin_ + sceneSize_ * glm::vec2(0.5f + 0.5f * ndc.x, 0.5f - 0.5f * ndc.y), 0,
+                glm::distance(position, camera_.eye()), 1, std::abs(ndc.x) < 1 && std::abs(ndc.y) < 1};
     }
 
     /// Labels, links to the neighbours, and what the pointer does. Between begin- and endSceneViewport.
@@ -359,10 +416,12 @@ private:
         if (over) pointer_ = glm::vec2(io.MousePos.x, io.MousePos.y);
 
         const glm::mat4 matrix = viewProjection();
-        projected_.resize(clusters_.words());
-        for (int i = 0; i < clusters_.words(); ++i) {
-            const WordInstance& w = instances_[i];
-            projected_[i] = project(matrix, w.position, w.reveal, w.size);
+        projected_.assign(clusters_.words(), {});
+        for (int i = 0; i < clusters_.words() && i < int(count_.size()); ++i) {
+            if (apart_[i] <= 0.02f) continue;
+            projected_[i] = project(matrix, points_[i].position);
+            projected_[i].visible = apart_[i];
+            projected_[i].radius = radius(i, projected_[i].distance);
         }
 
         ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -412,7 +471,7 @@ private:
         const float font = ImGui::GetFontSize();
         for (int c = 0; c < clusters_.count(); ++c) {
             if (clusters_[c].count == 0 || (only_ >= 0 && only_ != c)) continue;
-            const Projected p = project(matrix, clusters_[c].middle, 1000, 1);
+            const Projected p = project(matrix, clusters_[c].middle);
             if (!p.inside) continue;
             const std::string name = clusterName(c, 2);
             const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(font, 1e6f, 0, name.c_str());
@@ -421,7 +480,7 @@ private:
             if (!isFree(box)) continue;
             boxes_.push_back(box);
             const glm::vec3 hue = kHues[clusters_[c].hue];
-            draw.AddRectFilled({box.min.x, box.min.y}, {box.max.x, box.max.y}, color(kBackground, 0.8f * alpha), 6);
+            draw.AddRectFilled({box.min.x, box.min.y}, {box.max.x, box.max.y}, color(kBackground, 0.45f * alpha), 6);
             draw.AddRect({box.min.x, box.min.y}, {box.max.x, box.max.y}, color(hue, 0.8f * alpha), 6);
             draw.AddCircleFilled({box.min.x + 11, p.at.y}, 4, color(hue, alpha));
             draw.AddText(ImGui::GetFont(), font, {box.min.x + 20, p.at.y - text.y / 2},
@@ -469,13 +528,14 @@ private:
         for (const int n : neighbours_) label(n, true);
         if (hovered_ >= 0 && hovered_ < clusters_.words() && !highlighted(hovered_)) label(hovered_, true);
 
-        // Frequent words first, but near ones before far ones: from afar all are about equally far and
-        // the frequency decides, closer the rarer words nearby win over frequent ones behind them.
+        // First the orbs with many words and much room around them, but near ones before far ones.
         order_.clear();
         for (int i = 0; i < clusters_.words(); ++i)
             if ((labels_[i] > 0 || (projected_[i].inside && projected_[i].visible > 0.5f)) && i != hovered_ &&
                 !highlighted(i))
-                order_.push_back({projected_[i].distance * projected_[i].distance / instances_[i].reveal, i});
+                order_.push_back({projected_[i].distance * projected_[i].distance /
+                                      (merging_.gap(i) * std::sqrt(std::max(count_[i], 1.f))),
+                                  i});
         std::sort(order_.begin(), order_.end());
         for (const auto& [priority, i] : order_) label(i, false);
     }
@@ -507,6 +567,8 @@ private:
             ImGui::BeginTooltip();
             ImGui::TextUnformatted(words_.text(hovered_).c_str());
             ImGui::TextDisabled("Number %d by frequency", hovered_ + 1);
+            if (const int inside = int(std::lround(count_[hovered_])) - 1; inside > 0)
+                ImGui::TextDisabled("Stands for %d more around it", inside);
             if (selected_ >= 0 && hovered_ != selected_)
                 ImGui::TextDisabled("%.2f similar to %s", similarities_[hovered_], words_.text(selected_).c_str());
             if (const int c = clusters_.of(hovered_); c >= 0 && clusters_.iterations() > 0)
@@ -575,7 +637,7 @@ private:
                 if (ImGui::Selectable("##cluster", only_ == c)) {
                     const bool show = only_ != c;
                     select(-1);
-                    only_ = show ? c : -1;
+                    showOnly(show ? c : -1);
                     colorClusters_ = true;
                     if (show && !mainDirections_) flyTo(clusters_[c].middle, 0.6f * kOverview);
                 }
@@ -605,10 +667,6 @@ private:
         desc.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::Sampled;
         desc.label = "scene color";
         color_ = device_->createTexture(desc);
-        desc.format = rhi::Format::Depth32Float;
-        desc.usage = rhi::TextureUsage::RenderTarget;
-        desc.label = "scene depth";
-        depth_ = device_->createTexture(desc);
         viewport_ = pendingViewport_ = size;
     }
 
@@ -637,21 +695,29 @@ private:
     Motion motion_;
     bool turning_ = true; // slowly, until the first input
 
-    std::vector<WordInstance> instances_;
-    bool dirty_ = true;
+    struct Point { // what is shown of a word, on its way to what should be
+        glm::vec3 position{0}, color = kUnassigned;
+        float apart = 0, opacity = 1;
+    };
+    std::vector<Point> points_;
+    Merging merging_;
+    std::vector<float> apart_, count_; // of the words that are not merged; how many each stands for
+    std::vector<glm::vec3> light_;     // the sum of their colours
+    std::vector<Orb> orbs_;            // to draw this frame
+
     std::vector<Projected> projected_;
     std::vector<float> labels_; // opacity
-    std::vector<std::pair<float, int>> order_; // of the labels, first come first served
+    std::vector<std::pair<float, int>> order_; // of drawing, first come first served
     std::vector<Box> boxes_;    // what labels cover this frame
     glm::vec2 sceneMin_{0}, sceneSize_{0};
     std::optional<glm::vec2> pointer_;
     bool pressedInScene_ = false;
 
     std::unique_ptr<rhi::BindGroupLayout> layout_;
-    std::unique_ptr<shader::ReloadableRenderPipeline> pipeline_;
-    std::unique_ptr<rhi::Buffer> instanceBuffer_, viewBuffer_;
+    std::unique_ptr<shader::ReloadableRenderPipeline> orbPipeline_;
+    std::unique_ptr<rhi::Buffer> orbBuffer_, viewBuffer_;
     std::unique_ptr<rhi::BindGroup> bindGroup_;
-    std::unique_ptr<rhi::Texture> color_, depth_;
+    std::unique_ptr<rhi::Texture> color_;
     std::vector<std::unique_ptr<rhi::Texture>> retired_;
     glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
     float dt_ = 0;
