@@ -17,3 +17,7 @@ plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 30
 plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
 plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden} TIMEOUT 300)
 plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden} TIMEOUT 300)
+
+# The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
+plr_add_render_test(cloud-fragment APP cloud FRAME 3 GOLDEN_DIR ${golden} REFERENCE cloud
+    ENVIRONMENT PLR_NO_COMPUTE=1 TIMEOUT 300)
