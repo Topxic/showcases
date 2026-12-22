@@ -1,6 +1,6 @@
 # Builds and tests the showcases, and publishes the web demos to the portfolio site.
 #   desktop:        OpenGL build; shader checks and render regression tests on Mesa llvmpipe
-#   web:            Emscripten build of all four apps, uploaded as the `web-demos` artifact,
+#   web:            Emscripten build of all five apps, uploaded as the `web-demos` artifact,
 #                   then the site's demos launched in headless Chromium (tests/web)
 #   publish-demos:  on main only, opens (or updates) a pull request on Topxic/portfolio-site with
 #                   the new bundles. Needs the PORTFOLIO_PR_TOKEN secret (see README); without it
