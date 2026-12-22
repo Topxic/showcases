@@ -1,5 +1,6 @@
 // 2D grid-based smoke simulation: the 3D solver (../smoke3d) with the z axis removed, rendered as
 // a full-screen quad. Same pass structure, ping-pong bind groups and dynamic-offset iterations.
+#include "FragmentSolver.h"
 #include "Panels.h"
 
 #include "plr/core/PropertySystem.h"
@@ -51,6 +52,10 @@ public:
         // the same buffers, read-only for rendering.
         using S = rhi::ShaderStage;
         using T = rhi::BindingType;
+        if (!device.features().compute) {
+            initFragmentSolver(shaders);
+            return;
+        }
         computeLayout_ = device.createBindGroupLayout(
             {{{kParams, T::UniformBuffer, S::Compute, false},
               {kIteration, T::UniformBuffer, S::Compute, true},
@@ -87,14 +92,7 @@ public:
 
         for (const auto& b : applyGravity_->blocks())
             if (b.set == 0 && b.binding == kParams) paramsBlock_ = b;
-        if (paramsBlock_.size == 0) throw std::runtime_error("SmokeParams block not found");
-
-        iterationStride_ = rhi::alignUp(16, device.limits().minUniformBufferOffsetAlignment);
-        paramsBuffer_ = device.createBuffer(
-            {paramsBlock_.alignedSize(), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "params"});
-
-        resizeViewport({1024, 576});
-        buildGrid(clampedResolution(properties_.get<glm::ivec3>("gridResolution")));
+        finishInit();
     }
 
     void onGui() override {
@@ -108,13 +106,16 @@ public:
         dt_ = dt;
         retired_.clear(); // ImGui has finished with last frame's textures
 
-        bool reloaded = applyGravity_->update();
-        reloaded |= forceIncompressibility_->update();
-        reloaded |= extrapolate_->update();
-        reloaded |= advectVelocities_->update();
-        reloaded |= advectSmoke_->update();
-        reloaded |= render_->update();
-        (void)reloaded;
+        if (fragmentSolver_) {
+            fragmentSolver_->update();
+        } else {
+            applyGravity_->update();
+            forceIncompressibility_->update();
+            extrapolate_->update();
+            advectVelocities_->update();
+            advectSmoke_->update();
+        }
+        render_->update();
 
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
 
@@ -133,7 +134,9 @@ public:
         const int totalIterations = properties_.get<int>("totalIterations");
 
         auto encoder = device_->createCommandEncoder();
-        {
+        if (fragmentSolver_) {
+            fragmentSolver_->step(*encoder, 2 * totalIterations);
+        } else {
             auto pass = encoder->beginComputePass();
             auto bind = [&](int vel, int smoke, uint32_t iteration) {
                 const uint32_t offset = uint32_t(iteration * iterationStride_);
@@ -169,7 +172,12 @@ public:
             desc.colorAttachments = {{color_.get(), rhi::LoadOp::Clear, {0.11f, 0.11f, 0.11f, 1.f}}};
             auto pass = encoder->beginRenderPass(desc);
             pass->setPipeline(render_->pipeline());
-            pass->setBindGroup(0, *renderGroups_[vel_][smoke_]);
+            if (fragmentSolver_) {
+                const uint32_t offset = 0;
+                pass->setBindGroup(0, fragmentSolver_->fields(), std::span(&offset, 1));
+            } else {
+                pass->setBindGroup(0, *renderGroups_[vel_][smoke_]);
+            }
             pass->draw(3);
             pass->end();
         }
@@ -177,9 +185,31 @@ public:
     }
 
 private:
+    /// Without compute shaders and storage buffers (WebGL 2): see FragmentSolver.h.
+    void initFragmentSolver(const std::string& shaders) {
+        fragmentSolver_ = std::make_unique<FragmentSolver>(*device_, shaders);
+        render_ = showcase::fragmentPipeline(*device_, shaders, "webgl/quad.frag", fragmentSolver_->layout(),
+                                             rhi::Format::RGBA8Unorm);
+        for (const auto& b : fragmentSolver_->blocks())
+            if (b.set == 0 && b.binding == kParams) paramsBlock_ = b;
+        finishInit();
+    }
+
+    void finishInit() {
+        if (paramsBlock_.size == 0) throw std::runtime_error("SmokeParams block not found");
+        iterationStride_ = rhi::alignUp(16, device_->limits().minUniformBufferOffsetAlignment);
+        paramsBuffer_ = device_->createBuffer(
+            {paramsBlock_.alignedSize(), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "params"});
+
+        resizeViewport({1024, 576});
+        buildGrid(clampedResolution(properties_.get<glm::ivec3>("gridResolution")));
+    }
+
     glm::ivec3 clampedResolution(glm::ivec3 r) const {
         r = glm::max(r, glm::ivec3(1));
         r.z = 1; // the 2D solver ignores z
+        if (fragmentSolver_) // the flow texture has one texel more
+            return glm::min(r, glm::ivec3(int(device_->limits().maxTextureDimension2D) - 1));
         const uint64_t limitFloats = device_->limits().maxStorageBufferBindingSize / sizeof(float);
         if (fieldSizes({r.x, r.y}).velocityFloats <= limitFloats) return r;
         std::fprintf(stderr, "[smoke2d] %dx%d exceeds the device's storage buffer limit\n", r.x, r.y);
@@ -193,20 +223,6 @@ private:
 
     void buildGrid(glm::ivec3 res) {
         res_ = res;
-        const auto sizes = fieldSizes({res.x, res.y});
-        constexpr auto storage = rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst;
-        auto make = [&](uint64_t floats, float value, const char* label) {
-            auto b = device_->createBuffer({floats * sizeof(float), storage, label});
-            fill(*b, floats, value);
-            return b;
-        };
-        velocity_[0] = make(sizes.velocityFloats, 0.f, "velocity A");
-        velocity_[1] = make(sizes.velocityFloats, 0.f, "velocity B");
-        obstacle_ = make(sizes.scalarFloats, 1.f, "obstacle");
-        pressure_ = make(sizes.scalarFloats, 1.f, "pressure");
-        smoke_buf_[0] = make(sizes.scalarFloats, 1.f, "smoke A");
-        smoke_buf_[1] = make(sizes.scalarFloats, 1.f, "smoke B");
-
         // One 256-byte slot per red-black pass, sized for the property's maximum.
         int maxIterations = 100;
         for (const auto& p : properties_.all())
@@ -220,6 +236,30 @@ private:
             std::memcpy(bytes.data() + i * iterationStride_, &v, 4);
         }
         device_->writeBuffer(*iterationBuffer_, 0, bytes);
+
+        if (fragmentSolver_)
+            fragmentSolver_->build(glm::uvec2(res), *paramsBuffer_, paramsBlock_.alignedSize(), *iterationBuffer_,
+                                   uint32_t(iterationStride_));
+        else
+            createFields();
+        properties_.set<bool>("reset", true); // initialise obstacles on the first frame
+    }
+
+    /// The fields as storage buffers, and the bind groups for each combination of current and next.
+    void createFields() {
+        const auto sizes = fieldSizes({res_.x, res_.y});
+        constexpr auto storage = rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst;
+        auto make = [&](uint64_t floats, float value, const char* label) {
+            auto b = device_->createBuffer({floats * sizeof(float), storage, label});
+            fill(*b, floats, value);
+            return b;
+        };
+        velocity_[0] = make(sizes.velocityFloats, 0.f, "velocity A");
+        velocity_[1] = make(sizes.velocityFloats, 0.f, "velocity B");
+        obstacle_ = make(sizes.scalarFloats, 1.f, "obstacle");
+        pressure_ = make(sizes.scalarFloats, 1.f, "pressure");
+        smoke_buf_[0] = make(sizes.scalarFloats, 1.f, "smoke A");
+        smoke_buf_[1] = make(sizes.scalarFloats, 1.f, "smoke B");
 
         const uint64_t paramsSize = paramsBlock_.alignedSize();
         for (int v = 0; v < 2; ++v) {
@@ -247,7 +287,6 @@ private:
             }
         }
         vel_ = smoke_ = 0;
-        properties_.set<bool>("reset", true); // initialise obstacles on the first frame
     }
 
     void writeUniforms() {
@@ -284,6 +323,7 @@ private:
     std::unique_ptr<shader::ReloadableComputePipeline> applyGravity_, forceIncompressibility_,
         extrapolate_, advectVelocities_, advectSmoke_;
     std::unique_ptr<shader::ReloadableRenderPipeline> render_;
+    std::unique_ptr<FragmentSolver> fragmentSolver_; // instead of the compute pipelines and buffers
 
     glm::ivec3 res_{0};
     std::unique_ptr<rhi::Buffer> velocity_[2], smoke_buf_[2], obstacle_, pressure_;

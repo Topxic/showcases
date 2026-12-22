@@ -2,8 +2,11 @@
 // Include after `#version 450` and `#extension GL_GOOGLE_include_directive : require`.
 //
 // Bindings: 0 PathTracerParams (PropertySystem)   1 FrameBlock   2 accumulation image
-//           3 scene objects (compute only, declared in pathtracer.comp)
-// The image is row-major: index = y * width + x.
+//           3 scene objects (path tracer only, declared in tracer.glsl)
+// The image is row-major: index = y * width + x. With PT_TEXTURES defined (WebGL 2, which has no
+// storage buffers) it is a texture, and the objects are in a uniform buffer.
+
+#define MAX_OBJECTS 128 // with PT_TEXTURES: 16 KB, the largest uniform buffer WebGL 2 guarantees
 
 #ifdef PT_READ_ONLY
 #define PT_BUFFER readonly buffer // fragment stage: WebGPU only allows read-only storage there
@@ -39,6 +42,12 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     float autoFocalDepth;
 };
 
+#ifdef PT_TEXTURES
+layout(set = 0, binding = 2) uniform texture2D imageTexture;
+vec4 loadPixel(ivec2 id) { return texelFetch(imageTexture, id, 0); }
+#else
 layout(std430, set = 0, binding = 2) PT_BUFFER ImageBuffer {
     vec4 image[];
 };
+vec4 loadPixel(ivec2 id) { return image[id.y * int(imageResolution.x) + id.x]; }
+#endif

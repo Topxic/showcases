@@ -24,6 +24,10 @@ git_head(${ENGINE_DIR} engine)
 if(engine STREQUAL "unknown" AND ENGINE_COMMIT)
     set(engine ${ENGINE_COMMIT})
 endif()
+set(backends "\"webgpu\", \"webgl2\"")
+if(APP STREQUAL "smoke3d") # AppConfig::requiresCompute
+    set(backends "\"webgpu\"")
+endif()
 string(TIMESTAMP built "%Y-%m-%dT%H:%M:%SZ" UTC)
 file(WRITE ${OUT} "{
   \"app\": \"${APP}\",
@@ -31,6 +35,7 @@ file(WRITE ${OUT} "{
   \"showcasesDirty\": ${showcases_DIRTY},
   \"engineCommit\": \"${engine}\",
   \"engineDirty\": ${engine_DIRTY},
+  \"backends\": [${backends}],
   \"emscripten\": \"${EMSCRIPTEN_VERSION}\",
   \"builtAt\": \"${built}\"
 }

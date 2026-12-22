@@ -1,6 +1,7 @@
 // Volumetric cloud renderer: SDF-bounded ray march through two tileable 3D noise textures
 // (Worley + FBM, generated on the GPU), Beer-powder absorption and Henyey-Greenstein scattering.
 #include "CameraPanel.h"
+#include "FragmentNoise.h"
 #include "Panels.h"
 #include "PropertyDefaults.h"
 
@@ -82,12 +83,6 @@ public:
         const std::string shaders = SHOWCASE_DIR "/shaders/";
 
         using S = rhi::ShaderStage;
-        noiseLayout_ = device.createBindGroupLayout(
-            {{{kNoiseParams, rhi::BindingType::UniformBuffer, S::Compute, false},
-              {kRaw, rhi::BindingType::StorageBuffer, S::Compute, false},
-              {kStats, rhi::BindingType::StorageBuffer, S::Compute, false},
-              {kOutput, rhi::BindingType::StorageTexture, S::Compute, false, rhi::TextureDimension::D3,
-               rhi::Format::RGBA16Float}}});
         renderLayout_ = device.createBindGroupLayout(
             {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kFrame, rhi::BindingType::UniformBuffer, S::Fragment, false},
@@ -105,13 +100,25 @@ public:
               {kSampler, rhi::BindingType::Sampler, S::Fragment, false},
               {kPreview, rhi::BindingType::UniformBuffer, S::Fragment, false}}});
 
-        auto compute = [&](const char* name) {
-            return std::make_unique<shader::ReloadableComputePipeline>(
-                device, shaders + name, includes, std::vector<rhi::BindGroupLayout*>{noiseLayout_.get()});
-        };
-        worleyGen_ = compute("noise/worleyGen.comp");
-        fbmGen_ = compute("noise/fbmGen.comp");
-        normalize_ = compute("noise/normalize.comp");
+        if (device.features().compute) {
+            noiseLayout_ = device.createBindGroupLayout(
+                {{{kNoiseParams, rhi::BindingType::UniformBuffer, S::Compute, false},
+                  {kRaw, rhi::BindingType::StorageBuffer, S::Compute, false},
+                  {kStats, rhi::BindingType::StorageBuffer, S::Compute, false},
+                  {kOutput, rhi::BindingType::StorageTexture, S::Compute, false, rhi::TextureDimension::D3,
+                   rhi::Format::RGBA16Float}}});
+            auto compute = [&](const char* name) {
+                return std::make_unique<shader::ReloadableComputePipeline>(
+                    device, shaders + name, includes, std::vector<rhi::BindGroupLayout*>{noiseLayout_.get()});
+            };
+            worleyGen_ = compute("noise/worleyGen.comp");
+            fbmGen_ = compute("noise/fbmGen.comp");
+            normalize_ = compute("noise/normalize.comp");
+            statsBuffer_ = device.createBuffer(
+                {5 * sizeof(uint32_t), rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst, "noise stats"});
+        } else {
+            fragmentNoise_ = std::make_unique<FragmentNoise>(device, shaders);
+        }
 
         rhi::RenderPipelineDesc rp;
         rp.bindGroupLayouts = {renderLayout_.get()};
@@ -135,7 +142,7 @@ public:
             previewTargets_[i] = device.createTexture(td);
         }
 
-        for (const auto& b : worleyGen_->blocks())
+        for (const auto& b : worleyGen_ ? worleyGen_->blocks() : fragmentNoise_->blocks())
             if (b.set == 0 && b.binding == kNoiseParams) noiseBlock_ = b;
         for (const auto& b : render_->fragmentBlocks()) {
             if (b.set == 0 && b.binding == kCloudParams) cloudParamsBlock_ = b;
@@ -146,8 +153,6 @@ public:
             throw std::runtime_error("cloud uniform blocks not found");
 
         noiseParamsBuffer_ = uniform(noiseBlock_.size, "noise params");
-        statsBuffer_ = device.createBuffer(
-            {5 * sizeof(uint32_t), rhi::BufferUsage::Storage | rhi::BufferUsage::CopyDst, "noise stats"});
         cloudParamsBuffer_ = uniform(cloudParamsBlock_.size, "cloud params");
         lightParamsBuffer_ = uniform(lightParamsBlock_.size, "light params");
         frameBuffer_ = uniform(frameBlock_.size, "frame");
@@ -182,9 +187,14 @@ public:
         else free_.update(camera_, input, dt);
 
         // Generators reload -> regenerate; the render shader just swaps in.
-        bool worleyChanged = worleyGen_->update();
-        bool fbmChanged = fbmGen_->update();
-        if (normalize_->update()) worleyChanged = fbmChanged = true;
+        bool worleyChanged = false, fbmChanged = false;
+        if (fragmentNoise_) {
+            fragmentNoise_->update(worleyChanged, fbmChanged);
+        } else {
+            worleyChanged = worleyGen_->update();
+            fbmChanged = fbmGen_->update();
+            if (normalize_->update()) worleyChanged = fbmChanged = true;
+        }
         render_->update();
         preview_->update();
 
@@ -256,17 +266,11 @@ private:
             // Single row, as large as fits.
             const float wide = (avail.x - (kPreviewCount - 1) * spacing) / kPreviewCount;
             const float side = std::max(48.f, stacked ? wide : std::min(wide, avail.y - textH));
-#ifdef __EMSCRIPTEN__
-            const ImVec2 uv0(0, 0), uv1(1, 1);
-#else
-            const ImVec2 uv0(0, 1), uv1(1, 0);
-#endif
             for (int i = 0; i < kPreviewCount; ++i) {
                 if (i > 0) ImGui::SameLine();
                 ImGui::BeginGroup();
                 ImGui::TextUnformatted(kPreviewNames[i]);
-                ImGui::Image(ImTextureRef(static_cast<ImTextureID>(previewTargets_[i]->nativeHandle())),
-                             ImVec2(side, side), uv0, uv1);
+                ui::image(*previewTargets_[i], {side, side});
                 ImGui::EndGroup();
             }
             ImGui::EndGroup();
@@ -353,17 +357,20 @@ private:
 
     /// Fills `noise` on the GPU: raw values + min/max, then normalisation into the texture.
     void generate(NoiseTexture& noise, bool fbm) {
-        const glm::ivec3 res(1 << std::clamp(noiseProps_.get<int>("resolution"), 1, 10)); // 2^x, one size for all axes
+        const int maxExponent = fragmentNoise_ ? FragmentNoise::kMaxExponent : 10;
+        const glm::ivec3 res(1 << std::clamp(noiseProps_.get<int>("resolution"), 1, maxExponent)); // 2^x, one size for all axes
         if (noise.resolution != res) {
             rhi::TextureDesc td;
             td.dimension = rhi::TextureDimension::D3;
             td.width = res.x, td.height = res.y, td.depth = res.z;
             td.format = rhi::Format::RGBA16Float; // filterable and writable as storage on every backend
-            td.usage = rhi::TextureUsage::Storage | rhi::TextureUsage::Sampled;
+            td.usage = rhi::TextureUsage::Sampled |
+                       (fragmentNoise_ ? rhi::TextureUsage::RenderTarget : rhi::TextureUsage::Storage);
             td.label = fbm ? "fbm noise" : "worley noise";
             noise.texture = device_->createTexture(td);
-            noise.raw = device_->createBuffer(
-                {uint64_t(res.x) * res.y * res.z * sizeof(float), rhi::BufferUsage::Storage, "raw noise"});
+            if (!fragmentNoise_)
+                noise.raw = device_->createBuffer(
+                    {uint64_t(res.x) * res.y * res.z * sizeof(float), rhi::BufferUsage::Storage, "raw noise"});
             noise.resolution = res;
             rebuildRenderBindGroup();
         }
@@ -371,6 +378,11 @@ private:
         std::vector<std::byte> params(noiseBlock_.size);
         for (const auto& p : noiseProps_.writeToBlock(noiseBlock_, params)) warnOnce(p);
         device_->writeBuffer(*noiseParamsBuffer_, 0, params);
+        if (fragmentNoise_) {
+            fragmentNoise_->generate(*noise.texture, uint32_t(res.x), fbm, *noiseParamsBuffer_,
+                                     noiseBlock_.alignedSize());
+            return;
+        }
 
         const uint32_t stats[5] = {0xFFFFFFFFu, 0u, uint32_t(res.x), uint32_t(res.y), uint32_t(res.z)};
         device_->writeBuffer(*statsBuffer_, 0, std::as_bytes(std::span(stats)));
@@ -440,6 +452,7 @@ private:
 
     std::unique_ptr<rhi::BindGroupLayout> noiseLayout_, renderLayout_;
     std::unique_ptr<shader::ReloadableComputePipeline> worleyGen_, fbmGen_, normalize_;
+    std::unique_ptr<FragmentNoise> fragmentNoise_; // instead of those three, without compute shaders
     std::unique_ptr<shader::ReloadableRenderPipeline> render_;
     std::unique_ptr<rhi::Buffer> noiseParamsBuffer_, statsBuffer_, cloudParamsBuffer_, lightParamsBuffer_,
         frameBuffer_;
