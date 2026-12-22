@@ -263,7 +263,7 @@ private:
     /// material. Objects are selected by clicking them in the scene, not here; the selected one is
     /// highlighted and opened.
     void scenePanel() {
-        if (ui::beginPanel("Objects", {10, 430}, {310, 460})) {
+        if (ui::beginPanel("Objects", {10, 430}, {310, 210})) {
             gizmoSettings();
             ImGui::SeparatorText("Add");
             addButton("Sphere", SdfType::Sphere);
@@ -317,8 +317,10 @@ private:
             ImGui::TextDisabled("Tap an object to select it");
             return;
         }
-        ImGui::TextDisabled("Click: select, drag: box select, Shift/Ctrl: add");
-        ImGui::TextDisabled("Ctrl+C/Ctrl+V: copy/paste, Del: remove, Esc: deselect");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("Click: select, drag: box select, Shift/Ctrl: add");
+        ImGui::TextWrapped("Ctrl+C/Ctrl+V: copy/paste, Del: remove, Esc: deselect");
+        ImGui::PopStyleColor();
     }
 
     /// How much is selected, and the clipboard buttons (the same as Ctrl+C / Ctrl+V over the
