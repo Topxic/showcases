@@ -8,6 +8,8 @@
         "max": 256,
         "min": 1,
         "name": "gridResolution",
+        "label": "Grid cells",
+        "advanced": true,
         "role": "default",
         "type": "ivec3"
     },
@@ -16,6 +18,8 @@
         "max": 2.0,
         "min": 0.0010000000474974513,
         "name": "gridSpacing",
+        "label": "Cell size",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -24,6 +28,8 @@
         "max": 100,
         "min": 0,
         "name": "totalIterations",
+        "label": "Solver steps",
+        "advanced": true,
         "role": "default",
         "type": "int"
     },
@@ -36,6 +42,7 @@
         "max": 10.0,
         "min": -10.0,
         "name": "gravity",
+        "label": "Gravity",
         "role": "default",
         "type": "vec3"
     },
@@ -44,6 +51,8 @@
         "max": 2.0,
         "min": 0.10000000149011612,
         "name": "overrelaxation",
+        "label": "Overrelaxation",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -52,6 +61,8 @@
         "max": 0.009999999776482582,
         "min": 0.0,
         "name": "density",
+        "label": "Density",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -60,6 +71,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "showVelocityField",
+        "label": "Show velocity",
         "role": "checkbox",
         "type": "bool"
     },
@@ -68,6 +80,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "showPressureField",
+        "label": "Show pressure",
         "role": "checkbox",
         "type": "bool"
     },
@@ -76,6 +89,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "interpolate",
+        "label": "Smooth",
         "role": "checkbox",
         "type": "bool"
     },
@@ -84,6 +98,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "reset",
+        "label": "Restart",
         "role": "button",
         "type": "bool"
     },
@@ -92,6 +107,7 @@
         "max": 0.10000000149011612,
         "min": 0.0010000000474974513,
         "name": "simDeltaTime",
+        "label": "Time step",
         "role": "default",
         "type": "float"
     },
@@ -100,6 +116,7 @@
         "max": 5.0,
         "min": 0.0,
         "name": "thickness",
+        "label": "Smoke thickness",
         "role": "default",
         "type": "float"
     },
@@ -108,6 +125,8 @@
         "max": 250,
         "min": 1,
         "name": "ddaDepth",
+        "label": "Ray steps",
+        "advanced": true,
         "role": "default",
         "type": "int"
     }

@@ -4,6 +4,7 @@
         "max": 2.0,
         "min": 0.0,
         "name": "ambientIntensity",
+        "label": "Ambient light",
         "role": "default",
         "type": "float"
     },
@@ -16,6 +17,7 @@
         "max": 1.0,
         "min": 0.0,
         "name": "ambientColor",
+        "label": "Ambient color",
         "role": "color",
         "type": "vec3"
     },
@@ -24,6 +26,7 @@
         "max": 50.0,
         "min": 0.0,
         "name": "pointLightIntensity",
+        "label": "Lamp",
         "role": "default",
         "type": "float"
     },
@@ -36,6 +39,7 @@
         "max": 1.0,
         "min": 0.0,
         "name": "pointLightColor",
+        "label": "Lamp color",
         "role": "color",
         "type": "vec3"
     },
@@ -48,6 +52,7 @@
         "max": 3.0,
         "min": -3.0,
         "name": "pointLightPosition",
+        "label": "Lamp position",
         "role": "default",
         "type": "vec3"
     },
@@ -56,6 +61,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "pointLightAnimate",
+        "label": "Move the lamp",
         "role": "checkbox",
         "type": "bool"
     },
@@ -64,6 +70,7 @@
         "max": 5.0,
         "min": 0.0,
         "name": "directionalLightIntensity",
+        "label": "Sun",
         "role": "default",
         "type": "float"
     },
@@ -76,6 +83,7 @@
         "max": 1.0,
         "min": 0.0,
         "name": "directionalLightColor",
+        "label": "Sun color",
         "role": "color",
         "type": "vec3"
     },
@@ -84,6 +92,7 @@
         "max": 360.0,
         "min": 0.0,
         "name": "directionalLightAzimuth",
+        "label": "Sun direction",
         "role": "default",
         "type": "float"
     },
@@ -92,6 +101,7 @@
         "max": 90.0,
         "min": -90.0,
         "name": "directionalLightPitch",
+        "label": "Sun height",
         "role": "default",
         "type": "float"
     },
@@ -100,6 +110,8 @@
         "max": 16.0,
         "min": 1.0,
         "name": "lightMaxSteps",
+        "label": "Light steps",
+        "advanced": true,
         "role": "default",
         "type": "int"
     },
@@ -108,6 +120,8 @@
         "max": 0.5,
         "min": 0.005,
         "name": "lightStepSize",
+        "label": "Light step size",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -116,6 +130,8 @@
         "max": 3.0,
         "min": 1.0,
         "name": "lightStepGrowth",
+        "label": "Light step growth",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -124,6 +140,8 @@
         "max": 0.2,
         "min": 0.0,
         "name": "lightEarlyExitAlpha",
+        "label": "Stop below alpha",
+        "advanced": true,
         "role": "default",
         "type": "float"
     },
@@ -132,6 +150,7 @@
         "max": 10.0,
         "min": 0.0,
         "name": "exposure",
+        "label": "Exposure",
         "role": "default",
         "type": "float"
     },
@@ -140,6 +159,8 @@
         "max": 5.0,
         "min": 0.1,
         "name": "gamma",
+        "label": "Gamma",
+        "advanced": true,
         "role": "default",
         "type": "float"
     }

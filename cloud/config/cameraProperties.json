@@ -8,6 +8,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "cameraEye",
+        "label": "Position",
         "role": "default",
         "type": "vec3"
     },
@@ -20,6 +21,7 @@
         "max": "n/a",
         "min": "n/a",
         "name": "cameraCenter",
+        "label": "Looks at",
         "role": "default",
         "type": "vec3"
     },
@@ -32,6 +34,8 @@
         "max": "n/a",
         "min": "n/a",
         "name": "cameraUp",
+        "label": "Up",
+        "advanced": true,
         "role": "default",
         "type": "vec3"
     },
@@ -40,6 +44,7 @@
         "max": 180.0,
         "min": 1.0,
         "name": "cameraFovDeg",
+        "label": "Field of view",
         "role": "default",
         "type": "float"
     }
