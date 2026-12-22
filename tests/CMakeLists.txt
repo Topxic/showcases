@@ -3,11 +3,18 @@
 #   LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset desktop-release
 # After an intended visual change: PLR_UPDATE_GOLDEN=1 ... ctest -L render, then commit tests/golden.
 
-foreach(app smoke3d smoke2d cloud pathtracer)
+foreach(app smoke3d smoke2d cloud pathtracer wordspace)
     set(dir ${PROJECT_SOURCE_DIR}/${app}/shaders)
     file(GLOB_RECURSE shaders RELATIVE ${dir} CONFIGURE_DEPENDS ${dir}/*.vert ${dir}/*.frag ${dir}/*.comp)
     plr_add_shader_check(${app} SRC ${dir} INCLUDES ${dir} FILES ${shaders})
 endforeach()
+
+# The word file, the similarity search and the clustering, without a window.
+add_executable(wordspace_tests wordspace_tests.cpp)
+target_include_directories(wordspace_tests PRIVATE ${PROJECT_SOURCE_DIR}/wordspace)
+target_link_libraries(wordspace_tests PRIVATE showcase_common)
+target_compile_definitions(wordspace_tests PRIVATE WORDS_FILE="${PROJECT_SOURCE_DIR}/wordspace/config/words.bin")
+add_test(NAME wordspace_tests COMMAND wordspace_tests)
 
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
@@ -26,6 +33,9 @@ plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden}
 # show the whole scene, not only the first tile.
 plr_add_render_test(pathtracer-preview APP pathtracer FRAME 2 GOLDEN_DIR ${golden}
     ENVIRONMENT PLR_QUALITY=medium TIMEOUT 300)
+# Frame 400: the clusters have settled and all colours have arrived.
+plr_add_render_test(wordspace APP wordspace FRAME 400 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
 
 # The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
 foreach(run smoke2d:60:high cloud:3:high pathtracer:40:medium)
