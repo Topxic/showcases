@@ -48,6 +48,7 @@ constexpr glm::uvec2 kWorkgroup{16, 16}; // matches pathtracer.comp (256 invocat
 // One preview pixel covers at most this many image pixels in each direction, however small the
 // tiles are.
 constexpr float kMaxPreviewScale = 8.f;
+constexpr float kPreviewCost = 2.f; // of a preview pixel, in tile pixels: it traces shadow rays too
 
 enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3, kPreview = 4 };
 
@@ -716,7 +717,7 @@ private:
     void resizePreview() {
         const glm::vec2 tile(tileSize()), image(size_);
         const float scale = std::min(
-            std::sqrt(image.x * image.y / (tile.x * tile.y)), kMaxPreviewScale);
+            std::sqrt(kPreviewCost * image.x * image.y / (tile.x * tile.y)), kMaxPreviewScale);
         const glm::uvec2 size(glm::ceil(image / scale));
         if (size == previewSize_) return;
         previewSize_ = size;
