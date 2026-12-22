@@ -77,6 +77,7 @@ public:
         ui::setSceneHint("Click an object to edit it. Right-drag to turn, scroll to zoom, F2 to fly",
                          "Tap an object to edit it. Drag to turn, pinch to zoom");
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/pathtracerProperties.json");
+        quality_.init(device, SHOWCASE_DIR "/config/quality.json", {&properties_});
         frame_ = core::PropertySystem(std::vector<core::Property>{
             {"imageResolution", glm::vec2(1), glm::vec2(1), {}, {}},
             {"time", 0.f, 0.f, {}, {}},
@@ -152,14 +153,15 @@ public:
     }
 
     void onGui() override {
+        // The image so far was made with other settings: start again.
+        if (showcase::performancePanel(dt_, quality_)) update_ = true;
         scenePanel();
         ui::propertyPanel("Path tracer", properties_, {10, 170}, {310, 250});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
-        showcase::fpsPanel(dt_);
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) {
-            pendingSize_ = size;
+            pendingSize_ = quality_.renderSize(size);
             const glm::mat4 view = glm::lookAt(camera_.eye(), camera_.center(), kShaderWorldUp);
             const glm::mat4 projection = glm::perspective(
                 glm::radians(kShaderFovYDeg), float(size_.x) / float(size_.y), 0.01f, 1000.f);
@@ -852,6 +854,7 @@ private:
 
     rhi::Device* device_ = nullptr;
     core::PropertySystem properties_, frame_;
+    showcase::QualityControl quality_;
     shader::BlockInfo paramsBlock_, frameBlock_;
 
     core::PerspectiveCamera camera_{{-9.959, 2.903, 0.056}, {0.0, 2.0, 0.0}, {0.090, 0.996, -0.001}};

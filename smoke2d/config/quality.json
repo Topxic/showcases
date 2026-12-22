@@ -1,0 +1,17 @@
+{
+    "low": {
+        "gridResolution": [512, 256, 1],
+        "gridSpacing": 2.2,
+        "totalIterations": 15
+    },
+    "medium": {
+        "gridResolution": [768, 384, 1],
+        "gridSpacing": 1.466667,
+        "totalIterations": 20
+    },
+    "high": {
+        "gridResolution": [1024, 512, 1],
+        "gridSpacing": 1.1,
+        "totalIterations": 30
+    }
+}

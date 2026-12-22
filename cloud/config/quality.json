@@ -1,0 +1,23 @@
+{
+    "low": {
+        "raymarchMaxSteps": 192,
+        "volumeStepSize": 0.1,
+        "lightMaxSteps": 3,
+        "lightStepSize": 0.17,
+        "renderScale": 0.5
+    },
+    "medium": {
+        "raymarchMaxSteps": 320,
+        "volumeStepSize": 0.07,
+        "lightMaxSteps": 4,
+        "lightStepSize": 0.13,
+        "renderScale": 0.75
+    },
+    "high": {
+        "raymarchMaxSteps": 512,
+        "volumeStepSize": 0.05,
+        "lightMaxSteps": 5,
+        "lightStepSize": 0.1,
+        "renderScale": 1.0
+    }
+}

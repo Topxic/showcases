@@ -57,6 +57,25 @@ On a phone one finger orbits, two fingers zoom, and all panels are behind the "S
 Parameters live in `<app>/config/*.json` (same format as the old projects, plus an optional readable
 `label` and `advanced: true` for settings that are folded away).
 
+### Quality presets
+
+Every app has a low, a medium and a high preset in `<app>/config/quality.json`, and a switch for them
+in the Performance panel. It starts with the one that suits the GPU, going by its name (the rules are in
+the engine's `src/platform/Hardware.cpp`): high for desktop graphics cards and the large Apple chips,
+medium for recent integrated and phone GPUs, low for older ones and software rendering. To start with
+another one, set `PLR_QUALITY=low|medium|high` or, on the web, add `?quality=low|medium|high` to the address.
+
+| App | Changes with the quality |
+|---|---|
+| `smoke2d` | Grid cells (the simulated area stays the same) and solver steps |
+| `smoke3d` | Resolution of the picture; for low also grid cells and solver steps |
+| `cloud` | Resolution of the picture, length and number of the steps through the cloud and towards the lights |
+| `pathtracer` | High: larger tiles, so the picture gets clear faster and is sharper while the camera moves. Low: lower resolution, fewer light bounces and ray steps |
+
+`renderScale` in these files is the size of the picture relative to the scene window. The other entries
+are properties of the app and replace their defaults from the other config files, so change such a
+value in `quality.json`: "Override Defaults" does not keep it.
+
 ### Fixed while porting
 - 3D solver: the W velocity field used two different index layouts in load and save (only
   identical on grids with `x == y`), and `avgV` assigned with `=` instead of `+=`.
@@ -78,7 +97,7 @@ tests below now guard the current output against changes.
   through SPIR-V to GLSL 430 (desktop) and, when Naga is found, to WGSL (web), so a shader that
   would only break the web build fails on the desktop.
 - **Render regression tests** (`ctest -L render`): each app runs headless with a fixed frame
-  time, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
+  time and quality, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
   and smoke3d at frame 60, cloud at 3, pathtracer at 40 and, for its preview, at 2). `cloud` uses a fixed noise seed in
   these runs. A change to a solver pass, a shader or a preset that alters the picture fails here.
   smoke2d, cloud and pathtracer run a second time without compute shaders (`<app>-fragment`,

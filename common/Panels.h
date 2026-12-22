@@ -1,5 +1,7 @@
 #pragma once
 
+#include "QualityControl.h"
+
 #include "plr/ui/Gui.h"
 
 #include <imgui.h>
@@ -17,20 +19,24 @@ inline bool deterministicRun() {
     return dt && *dt;
 }
 
-/// FPS readout with a rolling graph (the "Performance" window of the old showcases).
-inline void fpsPanel(float dt) {
+/// The quality presets, and an FPS readout with a rolling graph (the "Performance" window of the old
+/// showcases). Returns true when another quality was chosen.
+inline bool performancePanel(float dt, QualityControl& quality) {
     static std::array<float, 120> history{};
     static size_t index = 0;
     const float fps = dt > 0.0f ? 1.0f / dt : 0.0f;
     history[index] = fps;
     index = (index + 1) % history.size();
 
+    bool changed = false;
     if (plr::ui::beginPanel("Performance", {10, 10}, {310, 150})) {
+        changed = quality.show();
         ImGui::Text("FPS: %.1f", fps);
         ImGui::PlotLines("FPS Graph", history.data(), static_cast<int>(history.size()),
-                         static_cast<int>(index), nullptr, 0.0f, 144.0f, ImVec2(0, 80));
+                         static_cast<int>(index), nullptr, 0.0f, 144.0f, ImVec2(0, 42));
     }
     plr::ui::endPanel();
+    return changed;
 }
 
 /// How to use the orbit / fly camera, shown over the scene for the first seconds.

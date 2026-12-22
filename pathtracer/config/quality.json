@@ -1,0 +1,20 @@
+{
+    "low": {
+        "maximalRayMarchingSteps": 150,
+        "maxBounces": 6,
+        "tileSizeExponent": 8,
+        "renderScale": 0.6
+    },
+    "medium": {
+        "maximalRayMarchingSteps": 300,
+        "maxBounces": 16,
+        "tileSizeExponent": 8,
+        "renderScale": 1.0
+    },
+    "high": {
+        "maximalRayMarchingSteps": 300,
+        "maxBounces": 16,
+        "tileSizeExponent": 9,
+        "renderScale": 1.0
+    }
+}

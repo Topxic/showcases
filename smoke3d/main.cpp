@@ -77,6 +77,7 @@ public:
         device_ = &device;
         showcase::showCameraHint();
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/smokeProperties3d.json");
+        quality_.init(device, SHOWCASE_DIR "/config/quality.json", {&properties_});
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
         const std::string shaders = SHOWCASE_DIR "/shaders/";
@@ -145,11 +146,11 @@ public:
     }
 
     void onGui() override {
+        showcase::performancePanel(dt_, quality_);
         ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 470});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
-        showcase::fpsPanel(dt_);
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
-        if (size.x > 0 && size.y > 0) pendingViewport_ = size;
+        if (size.x > 0 && size.y > 0) pendingViewport_ = quality_.renderSize(size);
     }
 
     void onUpdate(float dt, const platform::InputState& input) override {
@@ -352,6 +353,7 @@ private:
 
     rhi::Device* device_ = nullptr;
     core::PropertySystem properties_;
+    showcase::QualityControl quality_;
     shader::BlockInfo paramsBlock_;
     uint64_t iterationStride_ = 256;
 
