@@ -91,6 +91,8 @@ public:
         desc.bindGroupLayouts = {layout_.get()};
         desc.colorFormats = {rhi::Format::RGBA8Unorm};
         desc.blendEnabled = true;
+        gridPipeline_ = std::make_unique<shader::ReloadableRenderPipeline>(device, shaders + "grid.vert",
+                                                                           shaders + "grid.frag", includes, desc);
         desc.vertexBuffers = {{sizeof(Orb), /*perInstance=*/true,
                                {{0, rhi::Format::RGBA32Float, offsetof(Orb, position)},
                                 {1, rhi::Format::RGBA32Float, offsetof(Orb, color)},
@@ -123,6 +125,8 @@ public:
                           {310, height - wordHeight - clusterHeight}, [this] {
                               ImGui::SameLine();
                               if (ImGui::Button("Show all")) showAll();
+                              ImGui::SameLine();
+                              ImGui::Checkbox("Grid", &grid_);
                           });
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
@@ -136,6 +140,7 @@ public:
     void onUpdate(float dt, const platform::InputState& input) override {
         dt_ = dt;
         retired_.clear(); // ImGui has finished with last frame's textures
+        gridPipeline_->update();
         orbPipeline_->update();
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
 
@@ -165,6 +170,11 @@ public:
         desc.colorAttachments = {
             {color_.get(), rhi::LoadOp::Clear, {kBackground.x, kBackground.y, kBackground.z, 1.f}}};
         auto pass = encoder->beginRenderPass(desc);
+        if (grid_) {
+            pass->setPipeline(gridPipeline_->pipeline());
+            pass->setBindGroup(0, *bindGroup_);
+            pass->draw(6);
+        }
         if (!orbs_.empty()) {
             pass->setPipeline(orbPipeline_->pipeline());
             pass->setBindGroup(0, *bindGroup_);
@@ -430,6 +440,7 @@ private:
         boxes_.clear();
         if (selected_ < 0 && colorClusters_ && clusters_.iterations() > 0) drawClusterNames(draw, matrix);
         drawLabels(draw);
+        drawAxes(draw);
         draw.PopClipRect();
         pick();
     }
@@ -538,6 +549,38 @@ private:
                                   i});
         std::sort(order_.begin(), order_.end());
         for (const auto& [priority, i] : order_) label(i, false);
+    }
+
+    /// Which way the axes of the grid point, in the corner of the picture as in 3D programs.
+    void drawAxes(ImDrawList& draw) const {
+        if (!grid_) return;
+        const glm::mat4 view = camera_.viewMatrix();
+        const glm::vec2 middle = sceneMin_ + glm::vec2(sceneSize_.x - 50, 50);
+        constexpr float kLength = 30;
+        struct Axis {
+            float depth;
+            int axis;
+            bool positive;
+        };
+        std::array<Axis, 6> axes;
+        for (int i = 0; i < 6; ++i) axes[i] = {(i < 3 ? 1.f : -1.f) * view[i % 3].z, i % 3, i < 3};
+        std::sort(axes.begin(), axes.end(), [](const Axis& a, const Axis& b) { return a.depth < b.depth; });
+        constexpr std::array<glm::vec3, 3> kColors{rgb(0xf0505c), rgb(0x8ccc40), rgb(0x4a90f0)};
+        constexpr std::array<const char*, 3> kNames{"X", "Y", "Z"};
+        for (const Axis& a : axes) {
+            const glm::vec2 direction = (a.positive ? 1.f : -1.f) * glm::vec2(view[a.axis].x, -view[a.axis].y);
+            const glm::vec2 tip = middle + kLength * direction;
+            const float alpha = 0.75f + 0.25f * a.depth;
+            if (!a.positive) {
+                draw.AddCircleFilled({tip.x, tip.y}, 5, color(glm::mix(kBackground, kColors[a.axis], 0.35f), alpha));
+                continue;
+            }
+            draw.AddLine({middle.x, middle.y}, {tip.x, tip.y}, color(kColors[a.axis], alpha), 2);
+            draw.AddCircleFilled({tip.x, tip.y}, 9, color(kColors[a.axis], alpha));
+            const ImVec2 size = ImGui::CalcTextSize(kNames[a.axis]);
+            draw.AddText({std::round(tip.x - size.x / 2), std::round(tip.y - size.y / 2)}, color(kBackground),
+                         kNames[a.axis]);
+        }
     }
 
     /// The word under the pointer: hovering describes it, a click selects it.
@@ -704,6 +747,7 @@ private:
     std::vector<float> apart_, count_; // of the words that are not merged; how many each stands for
     std::vector<glm::vec3> light_;     // the sum of their colours
     std::vector<Orb> orbs_;            // to draw this frame
+    bool grid_ = true;
 
     std::vector<Projected> projected_;
     std::vector<float> labels_; // opacity
@@ -714,7 +758,7 @@ private:
     bool pressedInScene_ = false;
 
     std::unique_ptr<rhi::BindGroupLayout> layout_;
-    std::unique_ptr<shader::ReloadableRenderPipeline> orbPipeline_;
+    std::unique_ptr<shader::ReloadableRenderPipeline> gridPipeline_, orbPipeline_;
     std::unique_ptr<rhi::Buffer> orbBuffer_, viewBuffer_;
     std::unique_ptr<rhi::BindGroup> bindGroup_;
     std::unique_ptr<rhi::Texture> color_;
