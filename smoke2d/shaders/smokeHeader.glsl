@@ -5,6 +5,10 @@
 //   0 SmokeParams   1 Iteration (dynamic offset)
 //   3 velocity   4 nextVelocity   5 obstacle   6 pressure   7 smoke   8 nextSmoke
 // Current/next buffers are swapped on the host by alternating bind groups.
+//
+// With SMOKE_TEXTURES defined (the fragment passes in webgl/, for WebGL 2, which has no storage
+// buffers) the fields are in two textures that the host swaps in the same way:
+//   3 flow, (x + 1) * (y + 1) texels: u, v, pressure, obstacle   4 smoke, x * y texels
 
 #define LOCAL_SIZE_X 16
 #define LOCAL_SIZE_Y 16 // 256 invocations: the WebGPU default maximum
@@ -42,15 +46,29 @@ layout(std140, set = 0, binding = 1) uniform Iteration {
     int currentIteration;
 };
 
+#ifdef SMOKE_TEXTURES
+layout(set = 0, binding = 3) uniform texture2D flowTexture;
+layout(set = 0, binding = 4) uniform texture2D smokeTexture;
+#else
 layout(std430, set = 0, binding = 3) SMOKE_BUFFER VelocityBuffer { float velocity[]; };
 layout(std430, set = 0, binding = 4) SMOKE_BUFFER NextVelocityBuffer { float nextVelocity[]; };
 layout(std430, set = 0, binding = 5) SMOKE_BUFFER ObstacleBuffer { float obstacle[]; };
 layout(std430, set = 0, binding = 6) SMOKE_BUFFER PressureBuffer { float pressure[]; };
 layout(std430, set = 0, binding = 7) SMOKE_BUFFER SmokeBuffer { float smoke[]; };
 layout(std430, set = 0, binding = 8) SMOKE_BUFFER NextSmokeBuffer { float nextSmoke[]; };
+#endif
 
 const float maxVelocity = 100.0;
 
+#ifdef SMOKE_TEXTURES
+float loadField(int x, int y, int field) {
+    const ivec2 last = gridResolution.xy - (field == U_FIELD ? ivec2(0, 1) : field == V_FIELD ? ivec2(1, 0) : ivec2(1));
+    if (x < 0 || x > last.x || y < 0 || y > last.y) return field == M_FIELD ? 1.0 : 0.0;
+    if (field == M_FIELD) return texelFetch(smokeTexture, ivec2(x, y), 0).r;
+    const vec4 flow = texelFetch(flowTexture, ivec2(x, y), 0);
+    return field == U_FIELD ? flow.x : field == V_FIELD ? flow.y : field == P_FIELD ? flow.z : flow.w;
+}
+#else
 // u and v live in one buffer: [ u | v ].
 int countU() { return (gridResolution.x + 1) * gridResolution.y; }
 
@@ -104,6 +122,7 @@ void saveField(int x, int y, int field, float value) {
     }
 }
 #endif
+#endif // SMOKE_TEXTURES
 
 float sampleField(float x, float y, int field) {
     const float h = gridSpacing;
