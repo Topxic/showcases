@@ -280,16 +280,13 @@ ivec2 currentTile(out uint cycle) {
     return ivec2(int(tile) % numTiles.x, int(tile) / numTiles.x) * tileSize;
 }
 
-// Radiance of one path through pixel id.
-vec3 samplePixel(ivec2 id, uint cycle) {
-    // Seeded from the pixel the invocation actually samples, so the four uses stay decorrelated
-    // from each other and from the neighbouring pixels.
-    uint seed = hash(frameCounter, uint(id.x), uint(id.y));
+// Radiance of one path through a pixel, given by its position in the image.
+vec3 tracePixel(vec2 position, uint cycle, uint seed) {
     uint seedFocal = hash(seed, 1u);
     uint seedAA = hash(seed, 2u);
     uint seedPath = hash(seed, 3u);
 
-    vec2 tc = vec2(id) / imageResolution;
+    vec2 tc = position / imageResolution;
     vec2 ndc = tc * 2 - 1;
     ndc.x *= imageResolution.x / imageResolution.y;
     vec3 worldUp = vec3(0, -1, 0);
@@ -340,6 +337,20 @@ vec3 samplePixel(ivec2 id, uint cycle) {
         color = min(color, vec3(fireflyClamp));
     }
     return color;
+}
+
+// Radiance of one path through pixel id.
+vec3 samplePixel(ivec2 id, uint cycle) {
+    // Seeded from the pixel the invocation actually samples, so its uses stay decorrelated from
+    // each other and from the neighbouring pixels.
+    return tracePixel(vec2(id), cycle, hash(frameCounter, uint(id.x), uint(id.y)));
+}
+
+// Radiance of one path through a random point of preview pixel id.
+vec3 samplePreview(ivec2 id) {
+    uint seed = hash(previewSeed, uint(id.x), uint(id.y));
+    vec2 offset = vec2(toFloat(hash(seed, 4u)), toFloat(hash(seed, 5u)));
+    return tracePixel((vec2(id) + offset) / previewResolution * imageResolution, 0u, seed);
 }
 
 // Running mean: the new sample's weight is 1 / (n + 1) for the n already accumulated, so on
