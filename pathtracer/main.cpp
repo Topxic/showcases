@@ -43,6 +43,7 @@ using namespace plr;
 namespace {
 
 constexpr size_t kMaxUniformObjects = 128; // MAX_OBJECTS in common.glsl
+constexpr float kStartDistance = 10.f; // of the camera from the point it orbits, see rayLength()
 constexpr glm::uvec2 kWorkgroup{16, 16}; // matches pathtracer.comp (256 invocations)
 
 // One preview pixel covers at most this many image pixels in each direction, however small the
@@ -145,7 +146,6 @@ public:
         frameBuffer_ = uniform(frameBlock_.size, "frame");
         loadSceneFile();
 
-        orbit_.setRadiusLimits(1.f, 10.f);
         // The orbit keeps its own center and writes it to the camera on the first update: without
         // this it would pull the camera's center back to the origin and lose the configured one.
         orbit_.setCenter(camera_.center());
@@ -207,7 +207,9 @@ public:
 
     void onRender() override {
         std::vector<std::byte> params(paramsBlock_.size);
-        for (const auto& p : properties_.writeToBlock(paramsBlock_, params)) warnOnce(p);
+        core::PropertySystem sent = properties_;
+        sent.set<float>("maximalRayMarchingDistance", rayLength());
+        for (const auto& p : sent.writeToBlock(paramsBlock_, params)) warnOnce(p);
         device_->writeBuffer(*paramsBuffer_, 0, params);
 
         frame_.set<glm::vec2>("imageResolution", glm::vec2(size_));
@@ -270,6 +272,13 @@ private:
         return glm::min(glm::uvec2(1u << uint32_t(properties_.get<int>("tileSizeExponent"))), size_);
     }
 
+    /// The "Ray length" setting, plus the way the camera has moved back beyond its start: zooming
+    /// out has no limit, and with a fixed length the scene would vanish at that distance.
+    float rayLength() const {
+        const float back = glm::distance(camera_.eye(), orbit_.center()) - kStartDistance;
+        return properties_.get<float>("maximalRayMarchingDistance") + std::max(0.f, back);
+    }
+
     /// Distance from the camera to what its centre ray hits, for the automatic focal depth, or 0
     /// if the ray leaves the scene (the shader then falls back to the focalDepth slider). The
     /// shader used to march this ray itself, which recomputed one and the same scalar in every
@@ -280,7 +289,7 @@ private:
         const auto hit = pathtracer::march(
             objects_, camera_.eye(), glm::normalize(camera_.center() - camera_.eye()),
             properties_.get<int>("maximalRayMarchingSteps"),
-            properties_.get<float>("maximalRayMarchingDistance"), 1e-4f,
+            rayLength(), 1e-4f,
             1.f / float(std::max(1u, size_.y))); // matches hitEpsilon() in pathtracer.comp
         return hit.objIdx >= 0 ? hit.t : 0.f;
     }
@@ -492,7 +501,7 @@ private:
         const glm::vec3 dir = glm::normalize(glm::vec3(far) / far.w - glm::vec3(near) / near.w);
         const int hit = pathtracer::pick(objects_, camera_.eye(), dir,
                                          properties_.get<int>("maximalRayMarchingSteps"),
-                                         properties_.get<float>("maximalRayMarchingDistance"));
+                                         rayLength());
         if (add && hit >= 0) toggleSelected(hit);
         else select(hit);
     }
