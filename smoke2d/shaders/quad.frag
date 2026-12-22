@@ -7,8 +7,11 @@ layout(location = 0) in vec2 tc;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
-    vec2 id = gridSpacing * tc * vec2(gridResolution.xy);
-    ivec2 iid = ivec2(tc * vec2(gridResolution.xy));
+    // The grid is wide. On an image that is taller than wide (a phone) it stands upright, with the
+    // smoke rising from the bottom, instead of being squeezed. tc grows faster along the short side.
+    vec2 at = abs(dFdx(tc.x)) > abs(dFdy(tc.y)) ? vec2(1.0 - tc.y, tc.x) : tc;
+    vec2 id = gridSpacing * at * vec2(gridResolution.xy);
+    ivec2 iid = min(ivec2(at * vec2(gridResolution.xy)), gridResolution.xy - 1);
     vec3 color = vec3(0.11);
 
     float u, v, p, m;

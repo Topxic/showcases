@@ -75,6 +75,7 @@ class Smoke3DApp final : public platform::App {
 public:
     void onInit(rhi::Device& device) override {
         device_ = &device;
+        showcase::showCameraHint();
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/smokeProperties3d.json");
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -144,9 +145,9 @@ public:
     }
 
     void onGui() override {
-        showcase::fpsPanel(dt_);
-        ui::propertyPanel("Smoke params", properties_, {10, 170}, {310, 470});
+        ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 470});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
+        showcase::fpsPanel(dt_);
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
     }

@@ -1,8 +1,8 @@
-// Launches the web demos in headless Chromium and fails if one crashes or draws nothing, for
+// Launches the web demos in headless Chromium, at desktop and phone size, and fails if one crashes or draws nothing, for
 // example because a shader is missing from its bundle.
 // Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the three demos
 // on the portfolio site; smoke3d needs minutes per frame on a software GPU)
-// Writes what each demo showed to <build dir>/launch-test/<app>.png.
+// Writes what each demo showed to <build dir>/launch-test/<app>-<screen>.png.
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -15,9 +15,12 @@ const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'clou
 
 const FRAMES = 2; // every pass has run by then; a software GPU needs seconds per frame
 const TIMEOUT = 120_000;
-const VIEWPORT = { width: 800, height: 450 };
-// The scene window starts at x = 330 (plr::ui::beginSceneViewport); stay clear of its frame.
-const SCENE = { x: 350, y: 50, width: 430, height: 370 };
+const SCREENS = {
+  // The scene window starts at x = 330 (plr::ui::beginSceneViewport); stay clear of its frame.
+  desktop: { width: 900, height: 510, scene: { x: 350, y: 50, width: 530, height: 430 } },
+  // Everything is scene, except the hint at the top and the Settings button at the bottom.
+  phone: { width: 270, height: 480, scene: { x: 5, y: 120, width: 260, height: 280 } },
+};
 
 // Software WebGPU. Drawing to a canvas also needs Chromium's own compositor on Vulkan; without
 // these flags the device is lost on the first frame.
@@ -102,8 +105,9 @@ async function readScene(scene) {
   return { colours: colours.size, png: canvas.toDataURL('image/png').split(',')[1] };
 }
 
-async function launch(browser, app) {
-  const page = await browser.newPage({ viewport: VIEWPORT });
+async function launch(browser, app, screen) {
+  const { width, height, scene } = SCREENS[screen];
+  const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
   let crashed;
   const crash = new Promise((_, fail) => (crashed = fail));
@@ -115,8 +119,8 @@ async function launch(browser, app) {
     const response = await page.goto(`${origin}/${app}.html`);
     if (!response.ok()) throw new Error(`no ${app}.html in ${dir}; build it with the web-release preset`);
     await Promise.race([crash, page.waitForFunction(() => globalThis.launchShot, null, { timeout: TIMEOUT })]);
-    const { colours, png } = await Promise.race([crash, page.evaluate(readScene, SCENE)]);
-    await writeFile(join(dir, 'launch-test', `${app}.png`), Buffer.from(png, 'base64'));
+    const { colours, png } = await Promise.race([crash, page.evaluate(readScene, scene)]);
+    await writeFile(join(dir, 'launch-test', `${app}-${screen}.png`), Buffer.from(png, 'base64'));
     // Two are enough: this early, smoke2d shows only its obstacles on the background.
     if (colours < 2) throw new Error('the scene is empty');
     if (errors.length) throw new Error('errors in the console');
@@ -131,11 +135,11 @@ async function launch(browser, app) {
 await mkdir(join(dir, 'launch-test'), { recursive: true });
 const browser = await chromium.launch({ args });
 let failed = 0;
-for (const app of apps) {
+for (const [app, screen] of apps.flatMap((a) => Object.keys(SCREENS).map((s) => [a, s]))) {
   const start = Date.now();
-  const problem = await launch(browser, app);
+  const problem = await launch(browser, app, screen);
   if (problem) failed++;
-  console.log(`${problem ? 'FAIL' : 'ok  '} ${app} (${((Date.now() - start) / 1000).toFixed(0)} s)${problem ? `\n    ${problem}` : ''}`);
+  console.log(`${problem ? 'FAIL' : 'ok  '} ${app} on ${screen} (${((Date.now() - start) / 1000).toFixed(0)} s)${problem ? `\n    ${problem}` : ''}`);
 }
 await browser.close();
 server.close();

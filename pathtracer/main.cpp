@@ -66,6 +66,8 @@ class PathTracerApp final : public platform::App {
 public:
     void onInit(rhi::Device& device) override {
         device_ = &device;
+        ui::setSceneHint("Click an object to edit it. Right-drag to turn, scroll to zoom, F2 to fly",
+                         "Tap an object to edit it. Drag to turn, pinch to zoom");
         properties_ = core::PropertySystem::fromJsonFile(SHOWCASE_DIR "/config/pathtracerProperties.json");
         frame_ = core::PropertySystem(std::vector<core::Property>{
             {"imageResolution", glm::vec2(1), glm::vec2(1), {}, {}},
@@ -119,10 +121,10 @@ public:
     }
 
     void onGui() override {
-        showcase::fpsPanel(dt_);
-        ui::propertyPanel("Pathtracer params", properties_, {10, 170}, {310, 250});
-        if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         scenePanel();
+        ui::propertyPanel("Path tracer", properties_, {10, 170}, {310, 250});
+        if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
+        showcase::fpsPanel(dt_);
 
         const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) {
@@ -240,8 +242,7 @@ private:
     /// material. Objects are selected by clicking them in the scene, not here; the selected one is
     /// highlighted and opened.
     void scenePanel() {
-        ui::placeNextWindow({10, 430}, {310, 460});
-        if (ImGui::Begin("Scene list")) {
+        if (ui::beginPanel("Objects", {10, 430}, {310, 460})) {
             gizmoSettings();
             ImGui::SeparatorText("Add");
             addButton("Sphere", SdfType::Sphere);
@@ -253,7 +254,7 @@ private:
             ImGui::SeparatorText("Selection");
             selectionBar();
 
-            ImGui::SeparatorText("Objects");
+            ImGui::SeparatorText("All objects");
             int remove = -1;
             for (int i = 0; i < int(objects_.size()); ++i) {
                 ImGui::PushID(i);
@@ -274,25 +275,27 @@ private:
 #endif
             if (ImGui::Button("Reload scene")) loadSceneFile();
         }
-        ImGui::End();
+        ui::endPanel();
     }
 
     void gizmoSettings() {
+        ui::Flow row;
         auto opButton = [&](const char* label, ui::GizmoOp op) {
-            if (ImGui::RadioButton(label, gizmoOp_ == op)) gizmoOp_ = op;
+            if (row.radioButton(label, gizmoOp_ == op)) gizmoOp_ = op;
         };
         opButton("Move", ui::GizmoOp::Translate);
-        ImGui::SameLine();
         opButton("Rotate", ui::GizmoOp::Rotate);
-        ImGui::SameLine();
         opButton("Scale", ui::GizmoOp::Scale);
-        ImGui::SameLine();
         opButton("All", ui::GizmoOp::Universal);
         bool local = gizmoSpace_ == ui::GizmoSpace::Local;
         if (ImGui::Checkbox("Local space", &local))
             gizmoSpace_ = local ? ui::GizmoSpace::Local : ui::GizmoSpace::World;
         ImGui::SameLine();
         ImGui::Checkbox("Snap", &snapEnabled_);
+        if (ui::compact()) {
+            ImGui::TextDisabled("Tap an object to select it");
+            return;
+        }
         ImGui::TextDisabled("Click: select, drag: box select, Shift/Ctrl: add");
         ImGui::TextDisabled("Ctrl+C/Ctrl+V: copy/paste, Del: remove, Esc: deselect");
     }

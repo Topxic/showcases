@@ -1,18 +1,18 @@
 [
-    {"name": "maximalRayMarchingSteps", "type": "int", "default": 300, "min": 1, "max": 1000, "role": "default"},
-    {"name": "maximalRayMarchingDistance", "type": "float", "default": 100.0, "min": 1.0, "max": 10000.0, "role": "default"},
-    {"name": "maxBounces", "type": "int", "default": 16, "min": 1, "max": 128, "role": "default"},
-    {"name": "ambientIntensity", "type": "float", "default": 0.002, "min": 0.0, "max": 1.0, "role": "default"},
-    {"name": "fireflyClamp", "type": "float", "default": 10.0, "min": 0.0, "max": 100.0, "role": "default"},
+    {"name": "maximalRayMarchingSteps", "label": "Ray steps", "advanced": true, "type": "int", "default": 300, "min": 1, "max": 1000, "role": "default"},
+    {"name": "maximalRayMarchingDistance", "label": "Ray length", "advanced": true, "type": "float", "default": 100.0, "min": 1.0, "max": 10000.0, "role": "default"},
+    {"name": "maxBounces", "label": "Light bounces", "type": "int", "default": 16, "min": 1, "max": 128, "role": "default"},
+    {"name": "ambientIntensity", "label": "Ambient light", "type": "float", "default": 0.002, "min": 0.0, "max": 1.0, "role": "default"},
+    {"name": "fireflyClamp", "label": "Firefly limit", "advanced": true, "type": "float", "default": 10.0, "min": 0.0, "max": 100.0, "role": "default"},
 
-    {"name": "withAntiAliasing", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
-    {"name": "tileSizeExponent", "type": "int", "default": 8, "min": 1, "max": 11, "role": "default"},
+    {"name": "withAntiAliasing", "label": "Smooth edges", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
+    {"name": "tileSizeExponent", "label": "Tile size (2^n)", "advanced": true, "type": "int", "default": 8, "min": 1, "max": 11, "role": "default"},
 
-    {"name": "withFocalDepth", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
-    {"name": "automatic", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
-    {"name": "focalDepth", "type": "float", "default": 1.0, "min": 0.01, "max": 30.0, "role": "default"},
-    {"name": "aperture", "type": "float", "default": 70.0, "min": 0.0, "max": 200.0, "role": "default"},
+    {"name": "withFocalDepth", "label": "Depth of field", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
+    {"name": "automatic", "label": "Autofocus", "type": "bool", "default": true, "min": "n/a", "max": "n/a", "role": "checkbox"},
+    {"name": "focalDepth", "label": "Focus distance", "type": "float", "default": 1.0, "min": 0.01, "max": 30.0, "role": "default"},
+    {"name": "aperture", "label": "Blur", "type": "float", "default": 70.0, "min": 0.0, "max": 200.0, "role": "default"},
 
-    {"name": "reset", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"},
-    {"name": "savePicture", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"}
+    {"name": "reset", "label": "Restart image", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"},
+    {"name": "savePicture", "label": "Save picture", "type": "bool", "default": false, "min": "n/a", "max": "n/a", "role": "button"}
 ]
