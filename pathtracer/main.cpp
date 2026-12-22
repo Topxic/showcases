@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -44,7 +45,12 @@ namespace {
 constexpr size_t kMaxUniformObjects = 128; // MAX_OBJECTS in common.glsl
 constexpr glm::uvec2 kWorkgroup{16, 16}; // matches pathtracer.comp (256 invocations)
 
-enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3 };
+// One preview pixel covers at most this many image pixels in each direction, however small the
+// tiles are.
+constexpr float kMaxPreviewScale = 8.f;
+constexpr float kPreviewCost = 2.f; // of a preview pixel, in tile pixels: it traces shadow rays too
+
+enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3, kPreview = 4 };
 
 // The ray generation in pathtracer.comp spans ndc -1..1 vertically along the camera's up axis,
 // i.e. a 90 degree vertical field of view, with world up fixed to +Y. The gizmo must use the
@@ -79,6 +85,9 @@ public:
             {"frameCounter", 0, 0, {}, {}},
             {"objectCount", 0, 0, {}, {}},
             {"autoFocalDepth", 0.f, 0.f, {}, {}},
+            {"previewResolution", glm::vec2(1), glm::vec2(1), {}, {}},
+            {"previewSeed", 0, 0, {}, {}},
+            {"tracePreview", false, false, {}, {}},
         });
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -99,7 +108,8 @@ public:
                   {kObjects, T::ReadOnlyStorageBuffer, S::Compute, false}}});
             renderLayout_ = device.createBindGroupLayout(
                 {{{kFrame, T::UniformBuffer, S::Fragment, false},
-                  {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
+                  {kImage, T::ReadOnlyStorageBuffer, S::Fragment, false},
+                  {kPreview, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
             calculate_ = std::make_unique<shader::ReloadableComputePipeline>(
                 device, shaders + "pathtracer.comp", includes,
                 std::vector<rhi::BindGroupLayout*>{traceLayout_.get()});
@@ -110,7 +120,9 @@ public:
                   showcase::fetchedTexture(kImage),
                   {kObjects, T::UniformBuffer, S::Fragment, false}}});
             renderLayout_ = device.createBindGroupLayout(
-                {{{kFrame, T::UniformBuffer, S::Fragment, false}, showcase::fetchedTexture(kImage)}});
+                {{{kFrame, T::UniformBuffer, S::Fragment, false},
+                  showcase::fetchedTexture(kImage),
+                  showcase::fetchedTexture(kPreview)}});
             trace_ = showcase::fragmentPipeline(device, shaders, "webgl/pathtracer.frag", *traceLayout_,
                                                 rhi::Format::RGBA32Float, "screenquad.vert");
             objectCapacity_ = kMaxUniformObjects;
@@ -203,28 +215,34 @@ public:
         frame_.set<int>("frameCounter", iteration_);
         frame_.set<int>("objectCount", int(uploadObjects())); // may replace the buffer and the bind group
         frame_.set<float>("autoFocalDepth", autoFocalDepth());
+        // The first frame after a reset shows the whole image coarsely, and the tiles then replace
+        // it one by one. While the camera moves every frame is such a first frame.
+        const bool preview = update_;
+        frame_.set<glm::vec2>("previewResolution", glm::vec2(previewSize_));
+        frame_.set<int>("previewSeed", previewCount_);
+        frame_.set<bool>("tracePreview", preview);
         std::vector<std::byte> frame(frameBlock_.size);
         for (const auto& p : frame_.writeToBlock(frameBlock_, frame)) warnOnce(p);
         device_->writeBuffer(*frameBuffer_, 0, frame);
 
         auto encoder = device_->createCommandEncoder();
-        if (!useCompute_) {
+        if (!useCompute_ && preview) {
+            showcase::fragmentPass(*encoder, *trace_, *traceGroups_[current_], *previewTexture_);
+        } else if (!useCompute_) {
             showcase::fragmentPass(*encoder, *trace_, *traceGroups_[current_], *imageTextures_[current_ ^ 1]);
             current_ ^= 1;
         } else {
             auto pass = encoder->beginComputePass();
             pass->setPipeline(calculate_->pipeline());
-            pass->setBindGroup(0, *traceGroups_[0]);
+            pass->setBindGroup(0, preview ? *previewTraceGroup_ : *traceGroups_[0]);
             // One tile of the image per dispatch; pathtracer.comp picks which one from the frame
             // counter and steps through them, so every pixel is sampled once per cycle. A tile
             // wider or taller than the image would only add invocations that find themselves
             // outside it and return, so clamp: the tile that covers the image is the only tile,
             // which is what the shader's tile count says too, and the largest tile sizes become
             // a full frame per dispatch at no extra cost.
-            const int tileSizeExponent = properties_.get<int>("tileSizeExponent");
-            const glm::uvec2 tileSize{1u << static_cast<uint32_t>(tileSizeExponent)};
             const glm::uvec2 groups =
-                (glm::min(tileSize, size_) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
+                ((preview ? previewSize_ : tileSize()) + kWorkgroup - glm::uvec2(1)) / kWorkgroup;
             pass->dispatch(groups.x, groups.y);
             pass->end();
         }
@@ -239,11 +257,17 @@ public:
         }
         device_->submit(*encoder);
 
-        ++iteration_;
+        if (preview) ++previewCount_;
+        else ++iteration_;
         update_ = false;
     }
 
 private:
+    /// The part of the image one frame samples: a tile, or all of it if the tile is larger.
+    glm::uvec2 tileSize() const {
+        return glm::min(glm::uvec2(1u << uint32_t(properties_.get<int>("tileSizeExponent"))), size_);
+    }
+
     /// Distance from the camera to what its centre ray hits, for the automatic focal depth, or 0
     /// if the ray leaves the scene (the shader then falls back to the focalDepth slider). The
     /// shader used to march this ray itself, which recomputed one and the same scalar in every
@@ -663,15 +687,54 @@ private:
 
     void rebuildTraceGroups() {
         if ((useCompute_ && !image_) || (!useCompute_ && !imageTextures_[0]) || !objectsBuffer_) return;
-        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) {
+        auto group = [&](rhi::BindGroupEntry image) {
             rhi::BindGroupDesc trace;
             trace.layout = traceLayout_.get();
             trace.entries = {{kParams, paramsBuffer_.get(), 0, paramsBlock_.alignedSize()},
                              {kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()},
-                             imageEntry(i),
+                             image,
                              {kObjects, objectsBuffer_.get(), 0, 0}};
-            traceGroups_[i] = device_->createBindGroup(trace);
+            return device_->createBindGroup(trace);
+        };
+        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) traceGroups_[i] = group(imageEntry(i));
+        // The compute pass writes the preview through the binding that otherwise holds the image.
+        if (previewBuffer_) previewTraceGroup_ = group({kImage, previewBuffer_.get(), 0, 0});
+    }
+
+    void rebuildRenderGroups() {
+        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) {
+            rhi::BindGroupDesc render;
+            render.layout = renderLayout_.get();
+            render.entries = {{kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()}, imageEntry(i)};
+            if (useCompute_) render.entries.push_back({kPreview, previewBuffer_.get(), 0, 0});
+            else render.entries.push_back({kPreview, nullptr, 0, 0, previewTexture_.get()});
+            renderGroups_[i] = device_->createBindGroup(render);
         }
+    }
+
+    /// Sizes the preview so that tracing it takes about as long as one tile: showing the whole
+    /// image while the camera moves then costs about as much as any other frame.
+    void resizePreview() {
+        const glm::vec2 tile(tileSize()), image(size_);
+        const float scale = std::min(
+            std::sqrt(kPreviewCost * image.x * image.y / (tile.x * tile.y)), kMaxPreviewScale);
+        const glm::uvec2 size(glm::ceil(image / scale));
+        if (size == previewSize_) return;
+        previewSize_ = size;
+        if (useCompute_) {
+            previewBuffer_ = device_->createBuffer(
+                {uint64_t(size.x) * size.y * 4 * sizeof(float), rhi::BufferUsage::Storage, "preview image"});
+        } else {
+            rhi::TextureDesc td;
+            td.width = size.x;
+            td.height = size.y;
+            td.format = rhi::Format::RGBA32Float;
+            td.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::Sampled;
+            td.label = "preview image";
+            previewTexture_ = device_->createTexture(td);
+        }
+        rebuildTraceGroups();
+        rebuildRenderGroups();
     }
 
     float time_() const {
@@ -683,10 +746,11 @@ private:
                                       rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, label});
     }
 
-    /// Clears the accumulation image and redraws the preview.
+    /// Clears the accumulation image; the next frame draws the preview.
     void reset() {
         iteration_ = 0;
         update_ = true;
+        resizePreview();
         if (!useCompute_) {
             rhi::RenderPassDesc clear;
             clear.colorAttachments = {{imageTextures_[current_].get(), rhi::LoadOp::Clear, {0, 0, 0, 0}}};
@@ -718,13 +782,7 @@ private:
                 texture = device_->createTexture(td);
             }
         }
-        rebuildTraceGroups();
-        for (int i = 0; i < (useCompute_ ? 1 : 2); ++i) {
-            rhi::BindGroupDesc render;
-            render.layout = renderLayout_.get();
-            render.entries = {{kFrame, frameBuffer_.get(), 0, frameBlock_.alignedSize()}, imageEntry(i)};
-            renderGroups_[i] = device_->createBindGroup(render);
-        }
+        previewSize_ = {}; // reset() makes a new preview, and the bind groups for both images
 
         if (color_) retired_.push_back(std::move(color_));
         rhi::TextureDesc td;
@@ -825,6 +883,11 @@ private:
     std::unique_ptr<rhi::Texture> imageTextures_[2]; // replace image_ without compute
     int current_ = 0; // which of the two holds the image
     std::unique_ptr<rhi::BindGroup> traceGroups_[2], renderGroups_[2];
+    std::unique_ptr<rhi::Buffer> previewBuffer_;
+    std::unique_ptr<rhi::Texture> previewTexture_; // replaces previewBuffer_ without compute
+    std::unique_ptr<rhi::BindGroup> previewTraceGroup_; // compute only
+    glm::uvec2 previewSize_{};
+    int previewCount_ = 0;
 
     std::unique_ptr<rhi::Texture> color_;
     std::vector<std::unique_ptr<rhi::Texture>> retired_;
