@@ -88,10 +88,20 @@ A failing render test leaves `<app>.actual.png` and `<app>.diff.png` in
 regenerate the references with `PLR_UPDATE_GOLDEN=1` set and commit `tests/golden/`. The
 mechanism (frame capture, `plr_add_render_test`) is described in the plr-engine README.
 
+**The web demos** have a launch test of their own. It opens the three demos on the portfolio
+site from `build/web-release` in headless Chromium with a software GPU, and fails if one crashes or
+its scene stays empty. (`smoke3d` is left out: it needs minutes per frame there.)
+
+```
+cd tests/web && npm install && npx playwright install chromium && npm test
+```
+
+What each demo showed is saved in `build/web-release/launch-test/`.
+
 ## CI and publishing the demos
 
-`.github/workflows/ci.yml` builds and tests the desktop apps and builds the web bundles on every
-push and pull request. On `main`, once both pass, the `publish-demos` job opens (or updates) a
+`.github/workflows/ci.yml` builds and tests the desktop apps, builds the web bundles and
+launches the site's demos on every push and pull request. On `main`, once both pass, the `publish-demos` job opens (or updates) a
 pull request on [portfolio-site](https://github.com/Topxic/portfolio-site) that replaces
 `public/demos/` with the new bundles; merging it deploys the site. How the three repositories fit
 together is described in portfolio-site's

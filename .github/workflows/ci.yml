@@ -1,6 +1,7 @@
 # Builds and tests the showcases, and publishes the web demos to the portfolio site.
 #   desktop:        OpenGL build; shader checks and render regression tests on Mesa llvmpipe
-#   web:            Emscripten + WebGPU build of all four apps, uploaded as the `web-demos` artifact
+#   web:            Emscripten + WebGPU build of all four apps, uploaded as the `web-demos` artifact,
+#                   then the site's demos launched in headless Chromium (tests/web)
 #   publish-demos:  on main only, opens (or updates) a pull request on Topxic/portfolio-site with
 #                   the new bundles. Needs the PORTFOLIO_PR_TOKEN secret (see README); without it
 #                   the job is skipped with a notice.
@@ -127,6 +128,24 @@ jobs:
             build/web-release/*.wasm
             build/web-release/*.data
             build/web-release/*.build-info.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # publish-demos needs this job, so a demo that does not start is never published.
+      - name: Launch the demos
+        working-directory: tests/web
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+          npm test
+      - name: Upload what the demos showed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-test
+          path: build/web-release/launch-test/*.png
+          if-no-files-found: ignore
 
   publish-demos:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
