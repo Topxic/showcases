@@ -49,7 +49,9 @@ Each app's bundle (`<app>.html/.js/.wasm/.data`) comes with `<app>.build-info.js
 the showcases and engine commits it was built from; the portfolio site shows them under each demo.
 
 Controls: right mouse drag orbits, scroll zooms, `F2` switches orbit/free-fly (WASD + Space/Ctrl).
-Parameters live in `<app>/config/*.json` (same format as the old projects).
+On a phone one finger orbits, two fingers zoom, and all panels are behind the "Settings" button.
+Parameters live in `<app>/config/*.json` (same format as the old projects, plus an optional readable
+`label` and `advanced: true` for settings that are folded away).
 
 ### Fixed while porting
 - 3D solver: the W velocity field used two different index layouts in load and save (only
@@ -89,7 +91,8 @@ regenerate the references with `PLR_UPDATE_GOLDEN=1` set and commit `tests/golde
 mechanism (frame capture, `plr_add_render_test`) is described in the plr-engine README.
 
 **The web demos** have a launch test of their own. It opens the three demos on the portfolio
-site from `build/web-release` in headless Chromium with a software GPU, and fails if one crashes or
+site from `build/web-release` in headless Chromium with a software GPU, at desktop and
+phone size, and fails if one crashes or
 its scene stays empty. (`smoke3d` is left out: it needs minutes per frame there.)
 
 ```
