@@ -387,5 +387,6 @@ int main() {
     config.title = "smoke3d";
     config.width = 1600;
     config.height = 900;
+    config.requiresCompute = true;
     return platform::run(config, std::make_unique<Smoke3DApp>());
 }
