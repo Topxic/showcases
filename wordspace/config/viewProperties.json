@@ -1,0 +1,38 @@
+[
+    {
+        "default": 20000,
+        "max": 20000,
+        "min": 1000,
+        "name": "wordCount",
+        "label": "Words",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 900,
+        "max": 3000,
+        "min": 50,
+        "name": "wordsFromAfar",
+        "label": "From afar",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 110,
+        "max": 300,
+        "min": 0,
+        "name": "maxLabels",
+        "label": "Labels",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 3.2,
+        "max": 10.0,
+        "min": 1.0,
+        "name": "pointSize",
+        "label": "Point size",
+        "role": "default",
+        "type": "float"
+    }
+]

@@ -87,7 +87,7 @@ function(add_showcase name)
     endif()
 endfunction()
 
-foreach(app smoke3d smoke2d cloud pathtracer)
+foreach(app smoke3d smoke2d cloud pathtracer wordspace)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${app}/main.cpp)
         add_showcase(${app})
     endif()
@@ -96,6 +96,12 @@ endforeach()
 if(TARGET pathtracer)
     find_package(stb REQUIRED)
     target_link_libraries(pathtracer PRIVATE stb::stb)
+endif()
+
+if(EMSCRIPTEN)
+    # The similarity search and k-means compare long vectors on the CPU; every browser with WebGPU or
+    # WebGL 2 has these instructions.
+    target_compile_options(wordspace PRIVATE -msimd128)
 endif()
 
 if(SHOWCASES_BUILD_TESTS AND NOT EMSCRIPTEN)

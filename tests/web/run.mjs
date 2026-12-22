@@ -1,7 +1,7 @@
 // Launches the web demos in headless Chromium, at desktop and phone size, on WebGPU and on
 // WebGL 2, and fails if one crashes or draws nothing, for
 // example because a shader is missing from its bundle.
-// Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the three demos
+// Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the four demos
 // on the portfolio site; smoke3d needs minutes per frame on a software GPU)
 // Writes what each demo showed to <build dir>/launch-test/<app>-<backend>-<screen>.png.
 import { createServer } from 'node:http';
@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const dir = resolve(process.argv[2] ?? join(here, '..', '..', 'build', 'web-release'));
-const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'cloud', 'pathtracer'];
+const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'cloud', 'pathtracer', 'wordspace'];
 
 const FRAMES = 2; // every pass has run by then; a software GPU needs seconds per frame
 const TIMEOUT = 120_000;
