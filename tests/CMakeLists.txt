@@ -11,18 +11,24 @@ endforeach()
 
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
-# (PLR_FIXED_DT) makes animation and simulation deterministic.
+# (PLR_FIXED_DT) makes animation and simulation deterministic. The quality is fixed too, else the
+# software renderer would get the low one.
 set(golden ${CMAKE_CURRENT_SOURCE_DIR}/golden)
-plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
-plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
-plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden} TIMEOUT 300)
-plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden} TIMEOUT 300)
+plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=medium TIMEOUT 300)
 
 # The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
-foreach(run smoke2d:60 cloud:3 pathtracer:40)
+foreach(run smoke2d:60:high cloud:3:high pathtracer:40:medium)
     string(REPLACE ":" ";" run ${run})
     list(GET run 0 app)
     list(GET run 1 frame)
+    list(GET run 2 quality)
     plr_add_render_test(${app}-fragment APP ${app} FRAME ${frame} GOLDEN_DIR ${golden} REFERENCE ${app}
-        ENVIRONMENT PLR_NO_COMPUTE=1 TIMEOUT 300)
+        ENVIRONMENT PLR_NO_COMPUTE=1 PLR_QUALITY=${quality} TIMEOUT 300)
 endforeach()
