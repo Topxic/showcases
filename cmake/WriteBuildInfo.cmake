@@ -31,6 +31,7 @@ file(WRITE ${OUT} "{
   \"showcasesDirty\": ${showcases_DIRTY},
   \"engineCommit\": \"${engine}\",
   \"engineDirty\": ${engine_DIRTY},
+  \"backends\": [\"webgpu\", \"webgl2\"],
   \"emscripten\": \"${EMSCRIPTEN_VERSION}\",
   \"builtAt\": \"${built}\"
 }
