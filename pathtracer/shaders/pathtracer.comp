@@ -6,6 +6,13 @@
 layout(local_size_x = 16, local_size_y = 16) in; // 256 invocations
 
 void main() {
+    if (tracePreview != 0u) { // binding 2 is the preview image
+        ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+        if (id.x < int(previewResolution.x) && id.y < int(previewResolution.y)) {
+            image[id.y * int(previewResolution.x) + id.x] = vec4(samplePreview(id), 1.0);
+        }
+        return;
+    }
     uint cycle;
     ivec2 id = currentTile(cycle) + ivec2(gl_GlobalInvocationID.xy);
     if (id.x >= imageResolution.x || id.y >= imageResolution.y) {

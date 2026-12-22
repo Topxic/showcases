@@ -215,6 +215,79 @@ BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
     return BRDFSample(outDir, albedo(hit, mat));
 }
 
+// Lights the preview can aim at. A plane is infinite, its light is only found by chance.
+bool isLight(SdfObject o) {
+    return o.type != SDF_PLANE && max(o.emissionIor.r, max(o.emissionIor.g, o.emissionIor.b)) > 0.0;
+}
+
+// Light that reaches a matte surface at `origin` directly, divided by its albedo: one shadow ray to
+// a random point on the near side of a random light. With one path per pixel, hoping that a bounce
+// finds the light leaves most of the pixels black. A refractive object in between casts a shadow.
+vec3 directLight(vec3 origin, vec3 normal, uint seed) {
+    int lights = 0;
+    for (int i = 0; i < objectCount; i++) {
+        if (isLight(objects[i])) lights++;
+    }
+    if (lights == 0) {
+        return vec3(0.0);
+    }
+    int skip = min(int(toFloat(hash(seed, 0u)) * float(lights)), lights - 1);
+    int light = 0;
+    for (int i = 0; i < objectCount; i++) {
+        if (isLight(objects[i]) && skip-- == 0) {
+            light = i;
+            break;
+        }
+    }
+
+    // A point on the surface in the light's local frame, its normal and the area it is drawn from.
+    SdfObject o = objects[light];
+    vec3 from = (o.invModel * vec4(origin, 1.0)).xyz;
+    vec3 u = vec3(toFloat(hash(seed, 1u)), toFloat(hash(seed, 2u)), toFloat(hash(seed, 3u)));
+    vec3 point, n;
+    float area;
+    if (o.type == SDF_CUBE) {
+        vec3 h = o.params.xyz;
+        vec3 faces = 4.0 * h.yzx * h.zxy;
+        area = faces.x + faces.y + faces.z;
+        float pick = u.z * area;
+        vec3 axis = pick < faces.x ? vec3(1, 0, 0) : pick < faces.x + faces.y ? vec3(0, 1, 0) : vec3(0, 0, 1);
+        n = axis * (dot(axis, from) < 0.0 ? -1.0 : 1.0);
+        vec2 uv = u.xy * 2.0 - 1.0;
+        point = h * (axis.x > 0.0 ? vec3(n.x, uv) : axis.y > 0.0 ? vec3(uv.x, n.y, uv.y) : vec3(uv, n.z));
+    } else {
+        float z = u.x * 2.0 - 1.0;
+        float phi = 2.0 * PI * u.y;
+        n = vec3(sqrt(1.0 - z * z) * vec2(cos(phi), sin(phi)), z);
+        n *= dot(n, from) < 0.0 ? -1.0 : 1.0;
+        point = n * o.params.x;
+        area = 2.0 * PI * o.params.x * o.params.x;
+    }
+
+    // To world space. The rows of the inverse model matrix give the model matrix.
+    mat3 rows = transpose(mat3(o.invModel));
+    float det = dot(rows[0], cross(rows[1], rows[2]));
+    mat3 model = mat3(cross(rows[1], rows[2]), cross(rows[2], rows[0]), cross(rows[0], rows[1])) / det;
+    vec3 toLight = model * (point - from);
+    vec3 worldNormal = rows * n;
+    area *= length(worldNormal) / abs(det);
+
+    float distance2 = max(dot(toLight, toLight), EPS);
+    vec3 direction = toLight / sqrt(distance2);
+    float cosines = max(dot(normal, direction), 0.0) * max(-dot(normalize(worldNormal), direction), 0.0);
+    if (cosines <= 0.0) {
+        return vec3(0.0);
+    }
+    RayHit hit = rayMarching(origin, direction, false);
+    if (!hit.valid || hit.objIdx != light) {
+        return vec3(0.0);
+    }
+    return o.emissionIor.rgb * (cosines * area * float(lights) / (PI * distance2));
+}
+
+// Bounces of a preview path, each of which may cost a shadow ray as well.
+#define PREVIEW_BOUNCES 5
+
 vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
 {
     uint numHits = 0;
@@ -222,8 +295,10 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     BRDFSample brdf;
+    int bounces = tracePreview != 0u ? min(maxBounces, PREVIEW_BOUNCES) : maxBounces;
+    bool lightCounted = false; // the last matte surface has already received the light directly
 
-    while (numHits < maxBounces && length(throughput) > EPS) {
+    while (numHits < bounces && length(throughput) > EPS) {
 
         RayHit hit = rayMarching(rayOrigin, rayDirection, isInside);
         if (!hit.valid) {
@@ -232,7 +307,9 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         }
 
         Material mat = getMaterial(hit.objIdx);
-        radiance += throughput * mat.emission;
+        if (!lightCounted || !isLight(objects[hit.objIdx])) {
+            radiance += throughput * mat.emission;
+        }
 
         brdf = sampleBRDF(hit, rayDirection, hash(numHits, seed), isInside);
         throughput *= brdf.color;
@@ -245,6 +322,14 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         // shows up as dark rings on the refractive walls.
         rayOrigin = hit.p + 2.0 * hitEpsilon(hit.t) * (isInside ? -hit.n : hit.n);
         numHits += 1;
+
+        // A glossy surface sends its rays into a narrow lobe, which finds the light well enough.
+        if (tracePreview != 0u && mat.ior <= 0.0) {
+            lightCounted = mat.roughness >= 1.0;
+            if (lightCounted) {
+                radiance += throughput * directLight(rayOrigin, hit.n, hash(numHits, seed, 0x6c69u));
+            }
+        }
 
         // Russian roulette: end the path with probability 1 - p and scale the survivors by 1 / p,
         // which leaves the expected radiance unchanged while spending the march steps on the
@@ -280,16 +365,13 @@ ivec2 currentTile(out uint cycle) {
     return ivec2(int(tile) % numTiles.x, int(tile) / numTiles.x) * tileSize;
 }
 
-// Radiance of one path through pixel id.
-vec3 samplePixel(ivec2 id, uint cycle) {
-    // Seeded from the pixel the invocation actually samples, so the four uses stay decorrelated
-    // from each other and from the neighbouring pixels.
-    uint seed = hash(frameCounter, uint(id.x), uint(id.y));
+// Radiance of one path through a pixel, given by its position in the image.
+vec3 tracePixel(vec2 position, uint cycle, uint seed) {
     uint seedFocal = hash(seed, 1u);
     uint seedAA = hash(seed, 2u);
     uint seedPath = hash(seed, 3u);
 
-    vec2 tc = vec2(id) / imageResolution;
+    vec2 tc = position / imageResolution;
     vec2 ndc = tc * 2 - 1;
     ndc.x *= imageResolution.x / imageResolution.y;
     vec3 worldUp = vec3(0, -1, 0);
@@ -340,6 +422,20 @@ vec3 samplePixel(ivec2 id, uint cycle) {
         color = min(color, vec3(fireflyClamp));
     }
     return color;
+}
+
+// Radiance of one path through pixel id.
+vec3 samplePixel(ivec2 id, uint cycle) {
+    // Seeded from the pixel the invocation actually samples, so its uses stay decorrelated from
+    // each other and from the neighbouring pixels.
+    return tracePixel(vec2(id), cycle, hash(frameCounter, uint(id.x), uint(id.y)));
+}
+
+// Radiance of one path through a random point of preview pixel id.
+vec3 samplePreview(ivec2 id) {
+    uint seed = hash(previewSeed, uint(id.x), uint(id.y));
+    vec2 offset = vec2(toFloat(hash(seed, 4u)), toFloat(hash(seed, 5u)));
+    return tracePixel((vec2(id) + offset) / previewResolution * imageResolution, 0u, seed);
 }
 
 // Running mean: the new sample's weight is 1 / (n + 1) for the n already accumulated, so on
