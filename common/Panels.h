@@ -25,12 +25,17 @@ inline void fpsPanel(float dt) {
     history[index] = fps;
     index = (index + 1) % history.size();
 
-    plr::ui::placeNextWindow({10, 10}, {310, 150});
-    ImGui::Begin("Performance");
-    ImGui::Text("FPS: %.1f", fps);
-    ImGui::PlotLines("FPS Graph", history.data(), static_cast<int>(history.size()),
-                     static_cast<int>(index), nullptr, 0.0f, 144.0f, ImVec2(0, 80));
-    ImGui::End();
+    if (plr::ui::beginPanel("Performance", {10, 10}, {310, 150})) {
+        ImGui::Text("FPS: %.1f", fps);
+        ImGui::PlotLines("FPS Graph", history.data(), static_cast<int>(history.size()),
+                         static_cast<int>(index), nullptr, 0.0f, 144.0f, ImVec2(0, 80));
+    }
+    plr::ui::endPanel();
+}
+
+/// How to use the orbit / fly camera, shown over the scene for the first seconds.
+inline void showCameraHint() {
+    plr::ui::setSceneHint("Right-drag to turn, scroll to zoom, F2 to fly", "Drag to turn, pinch to zoom");
 }
 
 } // namespace showcase

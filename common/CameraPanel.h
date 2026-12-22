@@ -11,16 +11,16 @@
 
 namespace showcase {
 
-/// "Camera params" window: eye, center, up and field of view, kept in sync with the camera so
+/// "Camera" panel: eye, center, up and field of view, kept in sync with the camera so
 /// that controls and the panel can both change it.
 class CameraPanel {
 public:
     CameraPanel()
         : properties_(std::vector<plr::core::Property>{
-              {"cameraEye", glm::vec3(2.f), glm::vec3(2.f), {}, {}},
-              {"cameraCenter", glm::vec3(0.f), glm::vec3(0.f), {}, {}},
-              {"cameraUp", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}},
-              {"cameraFovDeg", 60.f, 60.f, 1.0, 180.0},
+              {"cameraEye", glm::vec3(2.f), glm::vec3(2.f), {}, {}, D, "Position"},
+              {"cameraCenter", glm::vec3(0.f), glm::vec3(0.f), {}, {}, D, "Looks at"},
+              {"cameraUp", glm::vec3(0, 0, 1), glm::vec3(0, 0, 1), {}, {}, D, "Up", true},
+              {"cameraFovDeg", 60.f, 60.f, 1.0, 180.0, D, "Field of view"},
           }) {}
 
     /// Loads eye, center, up and fov defaults from a preset file and offers "Override Defaults"
@@ -52,8 +52,8 @@ public:
         properties_.set<glm::vec3>("cameraCenter", camera.center());
         properties_.set<glm::vec3>("cameraUp", camera.up());
         properties_.set<float>("cameraFovDeg", camera.fovDegrees());
-        const bool changed = plr::ui::propertyPanel("Camera params", properties_, {10, 650}, {310, 190});
-        overrideDefaultsButton();
+        const bool changed = plr::ui::propertyPanel("Camera", properties_, {10, 650}, {310, 190},
+                                                    [this] { overrideDefaultsButton(); });
         if (!changed) return false;
         const glm::vec3 center = properties_.get<glm::vec3>("cameraCenter");
         const glm::vec3 up = properties_.get<glm::vec3>("cameraUp");
@@ -82,19 +82,17 @@ public:
     }
 
 private:
+    static constexpr auto D = plr::core::PropertyRole::Default;
+
     void overrideDefaultsButton() {
         if (configPath_.empty()) return;
-        // Begin() on an existing title appends to that window, below "Reset to defaults".
-        if (ImGui::Begin("Camera params")) {
-            ImGui::SameLine();
-            // The camera's up is tilted towards the view direction while orbiting; store the
-            // world up the controls use instead, so the next launch orbits the same axis.
-            const glm::vec3 shownUp = properties_.get<glm::vec3>("cameraUp");
-            properties_.set<glm::vec3>("cameraUp", worldUp_);
-            if (!showcase::overrideDefaultsButton(properties_, configPath_))
-                properties_.set<glm::vec3>("cameraUp", shownUp);
-        }
-        ImGui::End();
+        ImGui::SameLine();
+        // The camera's up is tilted towards the view direction while orbiting; store the
+        // world up the controls use instead, so the next launch orbits the same axis.
+        const glm::vec3 shownUp = properties_.get<glm::vec3>("cameraUp");
+        properties_.set<glm::vec3>("cameraUp", worldUp_);
+        if (!showcase::overrideDefaultsButton(properties_, configPath_))
+            properties_.set<glm::vec3>("cameraUp", shownUp);
     }
 
     plr::core::PropertySystem properties_;

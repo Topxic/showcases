@@ -58,6 +58,7 @@ class CloudApp final : public platform::App {
 public:
     void onInit(rhi::Device& device) override {
         device_ = &device;
+        showcase::showCameraHint();
         cloudProps_ = core::PropertySystem::fromJsonFile(kCloudConfig);
         lightProps_ = core::PropertySystem::fromJsonFile(kLightConfig);
         noiseProps_ = core::PropertySystem::fromJsonFile(kNoiseConfig);
@@ -161,11 +162,11 @@ public:
     }
 
     void onGui() override {
-        showcase::fpsPanel(dt_);
-        configPanel("Cloud params", cloudProps_, kCloudConfig, {10, 170});
-        configPanel("Light params", lightProps_, kLightConfig, {320, 170});
+        configPanel("Cloud", cloudProps_, kCloudConfig, {10, 170});
+        configPanel("Light", lightProps_, kLightConfig, {320, 170});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         noisePreviewPanel();
+        showcase::fpsPanel(dt_);
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
     }
@@ -233,13 +234,17 @@ public:
 
 private:
     void noisePreviewPanel() {
-        ui::placeNextWindow({10, 650}, {830, 330});
-        if (ImGui::Begin("Noise")) {
-            // Parameters on the left, previews on the right.
-            ImGui::BeginChild("noiseParams", ImVec2(280, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
-            noiseParamWidgets();
-            ImGui::EndChild();
-            ImGui::SameLine();
+        if (ui::beginPanel("Noise", {10, 650}, {830, 330})) {
+            // Parameters on the left, previews on the right; below each other on a phone.
+            const bool stacked = ui::compact();
+            if (stacked) {
+                noiseParamWidgets();
+            } else {
+                ImGui::BeginChild("noiseParams", ImVec2(280, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
+                noiseParamWidgets();
+                ImGui::EndChild();
+                ImGui::SameLine();
+            }
             ImGui::BeginGroup();
             ImGui::PushItemWidth(160); // fixed so the labels stay visible as the panel grows
             ImGui::SliderFloat("Tiles", &previewTiles_, 1.f, 4.f, "%.1f");
@@ -249,8 +254,8 @@ private:
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const float textH = ImGui::GetTextLineHeightWithSpacing();
             // Single row, as large as fits.
-            const float side = std::max(
-                48.f, std::min((avail.x - (kPreviewCount - 1) * spacing) / kPreviewCount, avail.y - textH));
+            const float wide = (avail.x - (kPreviewCount - 1) * spacing) / kPreviewCount;
+            const float side = std::max(48.f, stacked ? wide : std::min(wide, avail.y - textH));
 #ifdef __EMSCRIPTEN__
             const ImVec2 uv0(0, 0), uv1(1, 1);
 #else
@@ -266,7 +271,7 @@ private:
             }
             ImGui::EndGroup();
         }
-        ImGui::End();
+        ui::endPanel();
     }
 
     void noiseParamWidgets() {
@@ -274,7 +279,8 @@ private:
         const std::vector<core::Property> props = noiseProps_.all(); // widgets assign while iterating
         for (const auto& p : props) {
             if (p.name == "seed") continue; // time-based, set at startup
-            const char* name = p.name.c_str();
+            const std::string label = p.label + "##" + p.name;
+            const char* name = label.c_str();
             const bool bounded = p.min && p.max;
             switch (p.value.index()) {
             case 0:
@@ -304,13 +310,10 @@ private:
 
     /// Property panel plus an "Override Defaults" button that writes the values back to `path`.
     void configPanel(const char* title, core::PropertySystem& props, const char* path, glm::vec2 pos) {
-        ui::propertyPanel(title, props, pos, {310, 470});
-        // Begin() on an existing title appends to that window, below "Reset to defaults".
-        if (ImGui::Begin(title)) {
+        ui::propertyPanel(title, props, pos, {310, 470}, [&] {
             ImGui::SameLine();
             showcase::overrideDefaultsButton(props, path);
-        }
-        ImGui::End();
+        });
     }
 
     void renderPreviews() {

@@ -98,8 +98,8 @@ public:
     }
 
     void onGui() override {
+        ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 430});
         showcase::fpsPanel(dt_);
-        ui::propertyPanel("Smoke params", properties_, {10, 170}, {310, 430});
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = size;
     }
@@ -305,5 +305,6 @@ int main() {
     config.title = "smoke2d";
     config.width = 1600;
     config.height = 900;
+    config.captureWheel = false; // nothing to zoom, so the wheel scrolls the page around the demo
     return platform::run(config, std::make_unique<Smoke2DApp>());
 }
