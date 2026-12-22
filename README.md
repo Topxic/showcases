@@ -33,7 +33,11 @@ it is recompiled (a failed compile keeps the previous version and logs the error
 
 ## Web
 
-All four apps also build for the browser (WebGPU). Requirements and details are in the
+All four apps also build for the browser (WebGPU). smoke2d, cloud and pathtracer fall back to
+WebGL 2 where the browser has no WebGPU; add `?backend=webgl2` to the address to try that. WebGL 2
+has no compute shaders, so these three have a second version of their compute passes as fragment
+shaders (`shaders/webgl`, for the cloud `shaders/noise/webgl`) that share the maths with the
+compute shaders. smoke3d needs WebGPU. Requirements and details are in the
 [plr-engine README](https://github.com/Topxic/plr-engine#web-build).
 
 ```
@@ -77,6 +81,8 @@ tests below now guard the current output against changes.
   time, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
   and smoke3d at frame 60, cloud at 3, pathtracer at 40). `cloud` uses a fixed noise seed in
   these runs. A change to a solver pass, a shader or a preset that alters the picture fails here.
+  smoke2d, cloud and pathtracer run a second time without compute shaders (`<app>-fragment`,
+  `PLR_NO_COMPUTE=1`), which is what they do on WebGL 2, and have to match the same picture.
 
 The render tests need an OpenGL 4.3 context; without a display, run them like CI does on Mesa's
 software renderer, which also rendered the references:
@@ -91,9 +97,8 @@ regenerate the references with `PLR_UPDATE_GOLDEN=1` set and commit `tests/golde
 mechanism (frame capture, `plr_add_render_test`) is described in the plr-engine README.
 
 **The web demos** have a launch test of their own. It opens the three demos on the portfolio
-site from `build/web-release` in headless Chromium with a software GPU, at desktop and
-phone size, and fails if one crashes or
-its scene stays empty. (`smoke3d` is left out: it needs minutes per frame there.)
+site from `build/web-release` in headless Chromium with a software GPU, on WebGPU and
+on WebGL 2, at desktop and phone size, and fails if one crashes or its scene stays empty. (`smoke3d` is left out: it needs minutes per frame there.)
 
 ```
 cd tests/web && npm install && npx playwright install chromium && npm test
