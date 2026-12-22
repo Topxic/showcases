@@ -17,6 +17,9 @@ plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 30
 plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden} TIMEOUT 300)
 plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden} TIMEOUT 300)
 plr_add_render_test(pathtracer APP pathtracer FRAME 40 GOLDEN_DIR ${golden} TIMEOUT 300)
+# Right after the image restarted, which is what every frame of a camera move is: the preview has to
+# show the whole scene, not only the first tile.
+plr_add_render_test(pathtracer-preview APP pathtracer FRAME 2 GOLDEN_DIR ${golden} TIMEOUT 300)
 
 # The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
 foreach(run smoke2d:60 cloud:3 pathtracer:40)
@@ -26,3 +29,5 @@ foreach(run smoke2d:60 cloud:3 pathtracer:40)
     plr_add_render_test(${app}-fragment APP ${app} FRAME ${frame} GOLDEN_DIR ${golden} REFERENCE ${app}
         ENVIRONMENT PLR_NO_COMPUTE=1 TIMEOUT 300)
 endforeach()
+plr_add_render_test(pathtracer-preview-fragment APP pathtracer FRAME 2 GOLDEN_DIR ${golden}
+    REFERENCE pathtracer-preview ENVIRONMENT PLR_NO_COMPUTE=1 TIMEOUT 300)
