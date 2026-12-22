@@ -146,7 +146,6 @@ public:
         frameBuffer_ = uniform(frameBlock_.size, "frame");
         loadSceneFile();
 
-        orbit_.setRadiusLimits(1.f, 10.f);
         // The orbit keeps its own center and writes it to the camera on the first update: without
         // this it would pull the camera's center back to the origin and lose the configured one.
         orbit_.setCenter(camera_.center());
