@@ -58,7 +58,8 @@ function(add_showcase name)
     target_link_libraries(${name} PRIVATE showcase_common)
     if(EMSCRIPTEN)
         set(app_dir ${CMAKE_CURRENT_SOURCE_DIR}/${name})
-        file(GLOB shader_files RELATIVE ${app_dir}/shaders CONFIGURE_DEPENDS
+        # Recursive: cloud keeps its noise generators in shaders/noise.
+        file(GLOB_RECURSE shader_files RELATIVE ${app_dir}/shaders CONFIGURE_DEPENDS
              ${app_dir}/shaders/*.vert ${app_dir}/shaders/*.frag ${app_dir}/shaders/*.comp)
         plr_add_web_shaders(${name} MOUNT /app/shaders
             OUT ${CMAKE_CURRENT_BINARY_DIR}/${name}-web/shaders

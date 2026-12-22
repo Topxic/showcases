@@ -4,3 +4,5 @@ build/
 CMakeUserPresets.json
 imgui.ini
 .vsconan/
+node_modules/
+tests/web/package-lock.json
