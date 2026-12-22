@@ -1,0 +1,12 @@
+{
+  "name": "showcases-web-tests",
+  "private": true,
+  "type": "module",
+  "description": "Launches the web demos in headless Chromium (build the web-release preset first)",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
