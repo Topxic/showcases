@@ -70,7 +70,7 @@ another one, set `PLR_QUALITY=low|medium|high` or, on the web, add `?quality=low
 | `smoke2d` | Grid cells (the simulated area stays the same) and solver steps |
 | `smoke3d` | Resolution of the picture; for low also grid cells and solver steps |
 | `cloud` | Resolution of the picture, length and number of the steps through the cloud and towards the lights |
-| `pathtracer` | Tile size, so how fast the picture gets clear; for low also its resolution, light bounces and ray steps |
+| `pathtracer` | High: larger tiles, so the picture gets clear faster and is sharper while the camera moves. Low: lower resolution, fewer light bounces and ray steps |
 
 `renderScale` in these files is the size of the picture relative to the scene window. The other entries
 are properties of the app and replace their defaults from the other config files, so change such a

@@ -2,7 +2,7 @@
     "low": {
         "maximalRayMarchingSteps": 150,
         "maxBounces": 6,
-        "tileSizeExponent": 7,
+        "tileSizeExponent": 8,
         "renderScale": 0.6
     },
     "medium": {
