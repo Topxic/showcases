@@ -22,6 +22,8 @@ void main() {
     vec3 rayDir = normalize(pos - eye);
     float cellSize = 1.0 / max(res.x, max(res.y, res.z));
     vec3 cuboidSize = res * cellSize;
+    // Per cell of a grid that is 32 wide; a coarser grid has fewer, larger cells along the ray.
+    float cellThickness = thickness * 32.0 / res.x;
 
     // World space ray entry and exit positions
     vec3 start = pos;
@@ -65,7 +67,7 @@ void main() {
             w = loadField(voxelID.x, voxelID.y, voxelID.z, W_FIELD);
             p = loadField(voxelID.x, voxelID.y, voxelID.z, P_FIELD);
         }
-        alpha = thickness * (1.0 - m);
+        alpha = cellThickness * (1.0 - m);
 
         smokeColor += alpha;
         velocityColor += alpha * vec3(u, v, w);
