@@ -1,8 +1,9 @@
-// Launches the web demos in headless Chromium, at desktop and phone size, and fails if one crashes or draws nothing, for
+// Launches the web demos in headless Chromium, at desktop and phone size, on WebGPU and on
+// WebGL 2, and fails if one crashes or draws nothing, for
 // example because a shader is missing from its bundle.
 // Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the three demos
 // on the portfolio site; smoke3d needs minutes per frame on a software GPU)
-// Writes what each demo showed to <build dir>/launch-test/<app>-<screen>.png.
+// Writes what each demo showed to <build dir>/launch-test/<app>-<backend>-<screen>.png.
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -16,11 +17,13 @@ const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'clou
 const FRAMES = 2; // every pass has run by then; a software GPU needs seconds per frame
 const TIMEOUT = 120_000;
 const SCREENS = {
-  // The scene window starts at x = 330 (plr::ui::beginSceneViewport); stay clear of its frame.
-  desktop: { width: 900, height: 510, scene: { x: 350, y: 50, width: 530, height: 430 } },
+  // The scene window starts at x = 330 (plr::ui::beginSceneViewport); stay clear of its frame and the hint.
+  desktop: { width: 900, height: 510, scene: { x: 350, y: 70, width: 530, height: 410 } },
   // Everything is scene, except the hint at the top and the Settings button at the bottom.
   phone: { width: 270, height: 480, scene: { x: 5, y: 120, width: 260, height: 280 } },
 };
+
+const BACKENDS = ['webgpu', 'webgl2'];
 
 // Software WebGPU. Drawing to a canvas also needs Chromium's own compositor on Vulkan; without
 // these flags the device is lost on the first frame.
@@ -88,6 +91,45 @@ function hookCanvas(frames) {
   }
 }
 
+/** The same for WebGL 2, whose canvas can only be read before the browser takes the frame. */
+function hookWebGL(frames) {
+  const { getContext } = HTMLCanvasElement.prototype;
+  let gl;
+  let drawn = false;
+  let count = 0;
+  HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+    const context = getContext.call(this, type, ...rest);
+    if (type === 'webgl2' && context && !gl) {
+      gl = context;
+      // The interface is drawn last, so a frame with its draw call is a complete one.
+      const { drawElements } = gl;
+      gl.drawElements = (...args) => {
+        drawn = true;
+        drawElements.apply(gl, args);
+      };
+    }
+    return context;
+  };
+  const { requestAnimationFrame } = globalThis;
+  globalThis.requestAnimationFrame = (callback) =>
+    requestAnimationFrame((time) => {
+      drawn = false;
+      callback(time);
+      if (drawn && ++count === frames) globalThis.launchShot = read();
+    });
+  function read() {
+    const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
+    const image = new ImageData(width, height);
+    const row = new Uint8Array(width * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (let y = 0; y < height; y++) {
+      gl.readPixels(0, height - 1 - y, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+      image.data.set(row, y * width * 4);
+    }
+    return image;
+  }
+}
+
 /** Waits for the readback; returns a PNG and how many different colours the scene area shows. */
 async function readScene(scene) {
   const image = await globalThis.launchShot;
@@ -105,7 +147,7 @@ async function readScene(scene) {
   return { colours: colours.size, png: canvas.toDataURL('image/png').split(',')[1] };
 }
 
-async function launch(browser, app, screen) {
+async function launch(browser, app, backend, screen) {
   const { width, height, scene } = SCREENS[screen];
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
@@ -113,14 +155,14 @@ async function launch(browser, app, screen) {
   const crash = new Promise((_, fail) => (crashed = fail));
   crash.catch(() => {});
   page.on('pageerror', (e) => crashed(new Error(e.message)));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => (m.type() === 'error' || m.text().includes('GL_INVALID')) && errors.push(m.text()));
   try {
-    await page.addInitScript(hookCanvas, FRAMES);
-    const response = await page.goto(`${origin}/${app}.html`);
+    await page.addInitScript(backend === 'webgl2' ? hookWebGL : hookCanvas, FRAMES);
+    const response = await page.goto(`${origin}/${app}.html${backend === 'webgl2' ? '?backend=webgl2' : ''}`);
     if (!response.ok()) throw new Error(`no ${app}.html in ${dir}; build it with the web-release preset`);
     await Promise.race([crash, page.waitForFunction(() => globalThis.launchShot, null, { timeout: TIMEOUT })]);
     const { colours, png } = await Promise.race([crash, page.evaluate(readScene, scene)]);
-    await writeFile(join(dir, 'launch-test', `${app}-${screen}.png`), Buffer.from(png, 'base64'));
+    await writeFile(join(dir, 'launch-test', `${app}-${backend}-${screen}.png`), Buffer.from(png, 'base64'));
     // Two are enough: this early, smoke2d shows only its obstacles on the background.
     if (colours < 2) throw new Error('the scene is empty');
     if (errors.length) throw new Error('errors in the console');
@@ -135,11 +177,14 @@ async function launch(browser, app, screen) {
 await mkdir(join(dir, 'launch-test'), { recursive: true });
 const browser = await chromium.launch({ args });
 let failed = 0;
-for (const [app, screen] of apps.flatMap((a) => Object.keys(SCREENS).map((s) => [a, s]))) {
+const launches = apps.flatMap((app) =>
+  BACKENDS.flatMap((backend) => Object.keys(SCREENS).map((screen) => [app, backend, screen])),
+);
+for (const [app, backend, screen] of launches) {
   const start = Date.now();
-  const problem = await launch(browser, app, screen);
+  const problem = await launch(browser, app, backend, screen);
   if (problem) failed++;
-  console.log(`${problem ? 'FAIL' : 'ok  '} ${app} on ${screen} (${((Date.now() - start) / 1000).toFixed(0)} s)${problem ? `\n    ${problem}` : ''}`);
+  console.log(`${problem ? 'FAIL' : 'ok  '} ${app} on ${backend}, ${screen} (${((Date.now() - start) / 1000).toFixed(0)} s)${problem ? `\n    ${problem}` : ''}`);
 }
 await browser.close();
 server.close();
