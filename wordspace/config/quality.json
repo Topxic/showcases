@@ -1,0 +1,17 @@
+{
+    "low": {
+        "wordCount": 8000,
+        "maxLabels": 60,
+        "renderScale": 0.75
+    },
+    "medium": {
+        "wordCount": 14000,
+        "maxLabels": 90,
+        "renderScale": 1.0
+    },
+    "high": {
+        "wordCount": 20000,
+        "maxLabels": 110,
+        "renderScale": 1.0
+    }
+}
