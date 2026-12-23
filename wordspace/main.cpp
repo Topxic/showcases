@@ -89,7 +89,7 @@ public:
 
         points_.resize(words_.size());
         labels_.assign(words_.size(), 0.f);
-        for (int i = 0; i < words_.size(); ++i) points_[i].position = words_.position(i);
+        for (int i = 0; i < words_.size(); ++i) points_[i].position = target(i);
 
         layout_ = device.createBindGroupLayout({{{0, rhi::BindingType::UniformBuffer,
                                                   rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment, false}}});
@@ -955,8 +955,8 @@ private:
             }
             ImGui::Separator();
             ImGui::TextUnformatted("Arrange by");
-            if (ImGui::RadioButton("Similar contexts (UMAP)", !mainDirections_)) arrange(false);
             if (ImGui::RadioButton("Main directions (PCA)", mainDirections_)) arrange(true);
+            if (ImGui::RadioButton("Similar contexts (UMAP)", !mainDirections_)) arrange(false);
         }
         ui::endPanel();
     }
@@ -984,7 +984,7 @@ private:
     Clusters clusters_;
     int clusterCount_ = 16;
     uint32_t seed_ = 1;
-    bool colorClusters_ = true, mainDirections_ = false;
+    bool colorClusters_ = true, mainDirections_ = true;
     int only_ = -1; // the one cluster to show
 
     int selected_ = -1, hovered_ = -1;
