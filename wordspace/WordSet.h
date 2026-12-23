@@ -88,9 +88,9 @@ public:
     glm::vec3 position(int word) const { return layout_[word]; }
     /// The three directions in which the embeddings differ most (PCA), scaled to a similar size.
     glm::vec3 mainDirections(int word) const {
-        const float* v = vector(word);
-        return 11.f * glm::vec3(v[0], v[1], v[2]);
+        return mainDirections(vector(word));
     }
+    static glm::vec3 mainDirections(const float* v) { return 11.f * glm::vec3(v[0], v[1], v[2]); }
 
     int find(const std::string& text) const {
         const auto at = std::find(text_.begin(), text_.end(), text);
@@ -98,9 +98,11 @@ public:
     }
 
     /// Cosine similarity of `word` to each of the first `count` words.
-    std::vector<float> similarities(int word, int count) const {
+    std::vector<float> similarities(int word, int count) const { return similarities(vector(word), count); }
+    /// The same for any vector of unit length.
+    std::vector<float> similarities(const float* v, int count) const {
         std::vector<float> s(count);
-        for (int i = 0; i < count; ++i) s[i] = dot(vector(word), vector(i), dimensions_);
+        for (int i = 0; i < count; ++i) s[i] = dot(v, vector(i), dimensions_);
         return s;
     }
 
