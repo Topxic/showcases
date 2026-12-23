@@ -201,6 +201,10 @@ void formulas(const WordSet& set) {
     };
     CHECK(closest("king - man + woman") == "queen");
     CHECK(closest("paris - france + germany") == "berlin");
+    CHECK(closest("paris - france + italy") == "rome");
+    CHECK(closest("nurse - hospital + school") == "teacher");
+    for (const Examples& group : kExamples)
+        for (const char* example : group.formulas) CHECK(normal(example) == example);
     CHECK(closest("bigger - big + small") == "smaller");
     CHECK(sum(set, Formula::parse(set, "cake - cake").terms).empty());
 

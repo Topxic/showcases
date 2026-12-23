@@ -128,6 +128,36 @@ struct Formula {
     }
 };
 
+/// Formulas with a telling result, to try out. The comments say what they lead to.
+struct Examples {
+    const char* title;
+    std::vector<const char*> formulas;
+};
+inline const std::array<Examples, 3> kExamples{{
+    {"Arithmetic: + blends words, - takes a meaning away, 2* counts double",
+     {"cake + chocolate",           // cupcakes, dessert
+      "king - man + woman",         // queen
+      "paris - france + italy",     // rome
+      "apple - fruit",              // ipad, macbook
+      "python - snake",             // compile, java
+      "nurse - hospital + school",  // teacher
+      "mozart - music + physics"}}, // relativity, einstein
+    {"Paths: > goes from word to word",
+     {"paris > tokyo",              // france, italy, europe, asia, japan
+      "bicycle > rocket",           // bikes, motorcycles, vehicles, helicopters, rockets
+      "dog > robot",                // dogs, cats, animals, humans, robots
+      "coffee > sleep",             // drinks, drink, drank, slept, asleep
+      "student > president",        // undergraduate, graduate, professor, associate, vice
+      "war > peace"}},              // army, soldiers, troops, rebels, truce
+    {"Planes: commas between three words",
+     {"cake, coffee, music",        // chocolate, songs, espresso
+      "earth, water, fire",         // planet, ocean, flames, heat
+      "mother, father, child",      // daughter, grandfather, husband
+      "science, religion, art",     // beliefs, painting, philosophy
+      "rock, jazz, opera",          // blues, orchestra, punk
+      "gold, silver, bronze"}},     // sterling, platinum, medal
+}};
+
 /// The word at the end of `text`, which is still being typed. Empty behind a space or a sign.
 inline std::string_view lastWord(std::string_view text) {
     size_t from = text.size();
