@@ -178,8 +178,10 @@ void formulas(const WordSet& set) {
     CHECK(normal("2 cake chocolate") == "2*cake + chocolate");
     CHECK(normal("-man + king") == "-man + king");
     CHECK(normal("cold>hot") == "cold > hot");
+    CHECK(normal("cake,Coffee , music") == "cake, coffee, music");
     for (const char* wrong : {"", "cake", "cake +", "cake + notaword", "cake / tea", "cake *", "cake + 3", "> hot",
-                              "cold > hot > cold", "cold > 2*hot", "hot > hot"})
+                              "cold > hot > cold", "cold > 2*hot", "hot > hot",
+                              "cake, tea", "cake, tea, cake", "cake, tea, 2*milk", "cake, tea, milk, music"})
         CHECK(normal(wrong) == "error");
 
     CHECK(lastWord("cake + choc") == "choc");
@@ -208,6 +210,37 @@ void formulas(const WordSet& set) {
     const std::vector<int> few = wordPath(set, set.find("man"), set.find("woman"), 300);
     CHECK(few.size() >= 2 && *std::max_element(few.begin(), few.end()) < 300 + set.find("woman"));
 }
+
+void planes(const WordSet& set) {
+    const std::array<int, 3> corners{set.find("cake"), set.find("coffee"), set.find("music")};
+    const std::vector<ToPlane> words = compareWithPlane(set, corners, set.size());
+    for (int k = 0; k < 3; ++k) {
+        const ToPlane& w = words[corners[k]];
+        CHECK(std::abs(w.similarity - 1) < 1e-4f && std::abs(w.weights[k] - 1) < 1e-3f);
+    }
+
+    // The same distance, measured to the point that the weights give. No other point is closer.
+    const int n = set.dimensions();
+    auto distance = [&](int word, glm::vec3 weights) {
+        float squared = 0;
+        for (int d = 0; d < n; ++d) {
+            float v = set.vector(word)[d];
+            for (int k = 0; k < 3; ++k) v -= weights[k] * set.vector(corners[k])[d];
+            squared += v * v;
+        }
+        return squared;
+    };
+    for (const char* text : {"chocolate", "song", "jazz", "winter", "the"}) {
+        const int word = set.find(text);
+        const ToPlane& w = words[word];
+        const float squared = distance(word, w.weights);
+        CHECK(std::abs(w.weights.x + w.weights.y + w.weights.z - 1) < 1e-4f);
+        CHECK(std::abs(1 - squared / 2 - w.similarity) < 1e-3f);
+        for (const glm::vec3 step : {glm::vec3(0.1f, -0.1f, 0), glm::vec3(0, 0.1f, -0.1f), glm::vec3(-0.1f, 0, 0.1f)})
+            CHECK(distance(word, w.weights + step) > squared && distance(word, w.weights - step) > squared);
+    }
+    CHECK(words[set.find("chocolate")].similarity > words[set.find("winter")].similarity + 0.2f);
+}
 } // namespace
 
 int main() {
@@ -218,6 +251,7 @@ int main() {
     merging(set);
     motion();
     formulas(set);
+    planes(set);
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }
