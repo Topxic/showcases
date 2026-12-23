@@ -257,7 +257,9 @@ private:
         if (factor != 1) {
             const float wanted = std::clamp(distance * factor, kNearest, 1.6f * kOverview);
             const float f = wanted / distance;
-            if (f < 1) {
+            if (selected_ >= 0) { // stays in the middle, see below
+                eye = center + (eye - center) * f;
+            } else if (f < 1) {
                 const glm::vec3 pivot = zoomPivot(center);
                 center = pivot + (center - pivot) * f;
                 eye = pivot + (eye - pivot) * f;
@@ -279,6 +281,10 @@ private:
             if (glm::distance(center, flight_->center) < 0.002f * distance &&
                 std::abs(distance - flight_->distance) < 0.002f * distance)
                 flight_.reset();
+        } else if (selected_ >= 0) { // the camera turns and zooms around the selected word
+            const glm::vec3 shift = (target(selected_) - center) * (1 - std::exp(-5 * dt));
+            center += shift;
+            eye += shift;
         }
         camera_.setEye(eye);
         orbit_.setCenter(center);
