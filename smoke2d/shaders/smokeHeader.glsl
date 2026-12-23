@@ -40,6 +40,8 @@ layout(std140, set = 0, binding = 0) uniform SmokeParams {
     uint interpolate;
     uint reset;
     float simDeltaTime;
+    uint upright;     // display.glsl: the wide grid stands on its left end
+    vec2 pictureSize; // display.glsl: part of the image that the grid covers, in its middle
 };
 
 layout(std140, set = 0, binding = 1) uniform Iteration {

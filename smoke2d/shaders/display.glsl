@@ -3,9 +3,12 @@ layout(location = 0) in vec2 tc;
 layout(location = 0) out vec4 fragColor;
 
 void main() {
-    // The grid is wide. On an image that is taller than wide (a phone) it stands upright, with the
-    // smoke rising from the bottom, instead of being squeezed. tc grows faster along the short side.
-    vec2 at = abs(dFdx(tc.x)) > abs(dFdy(tc.y)) ? vec2(1.0 - tc.y, tc.x) : tc;
+    vec2 inPicture = (tc - 0.5) / pictureSize + 0.5;
+    if (any(lessThan(inPicture, vec2(0.0))) || any(greaterThan(inPicture, vec2(1.0)))) {
+        fragColor = vec4(vec3(0.11), 1.0); // like air without smoke
+        return;
+    }
+    vec2 at = upright != 0u ? vec2(1.0 - inPicture.y, inPicture.x) : inPicture;
     vec2 id = gridSpacing * at * vec2(gridResolution.xy);
     ivec2 iid = min(ivec2(at * vec2(gridResolution.xy)), gridResolution.xy - 1);
     vec3 color = vec3(0.11);
