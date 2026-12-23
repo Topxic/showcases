@@ -1,7 +1,10 @@
 // Word Space: 20,000 English words as points in 3D, placed by a language model's embeddings so that
 // words used in similar contexts are close together. From afar the most common word of a region stands for
-// all words there, as an orb that glows with their number and splits up on the way in; a click compares a word with all others, and k-means finds groups, both live on the embeddings.
+// all words there, as an orb that glows with their number and splits up on the way in; a click compares a word
+// with all others, formulas such as "king - man + woman" make new points, and k-means finds groups, all live
+// on the embeddings.
 #include "Clusters.h"
+#include "Combine.h"
 #include "Merging.h"
 #include "Motion.h"
 #include "Panels.h"
@@ -14,6 +17,7 @@
 #include "plr/rhi/Device.h"
 #include "plr/shader/ReloadablePipeline.h"
 #include "plr/ui/Gui.h"
+#include "plr/ui/TextField.h"
 
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
@@ -22,6 +26,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <optional>
+#include <utility>
 
 using namespace plr;
 using namespace wordspace;
@@ -34,6 +39,7 @@ constexpr float kOverview = 14.f, kNearest = 0.25f; // camera distance
 /// How much further away than the middle of the picture words are at their darkest.
 float fogDepth(float middle) { return std::max(middle, 6.f); }
 constexpr int kNeighbours = 12;
+constexpr int kMostCombined = 12; // points of the user, the oldest go first
 constexpr int kWordsPerFrame = 2500; // of k-means: an iteration takes a few frames and can be followed
 
 constexpr glm::vec3 rgb(uint32_t hex) {
@@ -51,6 +57,8 @@ glm::vec3 similarityColor(float similarity) {
     const glm::vec3 low = rgb(0x262b36), middle = rgb(0x2f78c8), high = rgb(0xd9ebff);
     return t < 0.5f ? glm::mix(low, middle, t * 2) : glm::mix(middle, high, t * 2 - 1);
 }
+
+constexpr glm::vec3 kAdded = rgb(0xffc857), kSubtracted = rgb(0xff6f61); // the words of a formula
 
 ImU32 color(glm::vec3 c, float alpha = 1) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, alpha)); }
 
@@ -100,7 +108,7 @@ public:
         orbPipeline_ = std::make_unique<shader::ReloadableRenderPipeline>(device, shaders + "orb.vert",
                                                                           shaders + "orb.frag", includes, desc);
 
-        orbBuffer_ = device.createBuffer({size_t(words_.size()) * sizeof(Orb),
+        orbBuffer_ = device.createBuffer({size_t(words_.size() + kMostCombined) * sizeof(Orb),
                                           rhi::BufferUsage::Vertex | rhi::BufferUsage::CopyDst, "orbs"});
         viewBuffer_ = device.createBuffer(
             {sizeof(ViewBlock), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "view"});
@@ -144,11 +152,12 @@ public:
         orbPipeline_->update();
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
 
-        const int count = std::min(properties_.get<int>("wordCount"), words_.size());
+        const int count = shownWords();
         if (count != clusters_.words()) {
             if (selected_ >= count) select(-1);
             else if (selected_ >= 0) select(selected_, /*fly=*/false);
             cluster();
+            calculateAgain();
         }
         // Which words may merge depends on their cluster while only one is shown.
         if (clusters_.step(kWordsPerFrame) && only_ >= 0) merge();
@@ -188,9 +197,11 @@ public:
 private:
     // ---- State --------------------------------------------------------------------------------
 
+    int shownWords() const { return std::min(properties_.get<int>("wordCount"), words_.size()); }
+
     void cluster() { // starts over; onUpdate does the work
         only_ = -1;
-        clusters_.start(words_, std::min(properties_.get<int>("wordCount"), words_.size()), clusterCount_, seed_);
+        clusters_.start(words_, shownWords(), clusterCount_, seed_);
         merge();
     }
 
@@ -212,15 +223,115 @@ private:
 
     void select(int word, bool fly = true) {
         selected_ = word;
+        chosen_ = -1;
         similarities_.clear();
         neighbours_.clear();
         if (word < 0) return;
-        const int count = std::min(properties_.get<int>("wordCount"), words_.size());
-        similarities_ = words_.similarities(word, count);
+        similarities_ = words_.similarities(word, shownWords());
         neighbours_ = nearest(similarities_, word, kNeighbours);
         showOnly(-1);
         if (fly) flyTo(target(word), std::min(glm::distance(camera_.eye(), camera_.center()), 5.f));
     }
+
+    /// A point made from words, or the path between two of them.
+    struct Combined {
+        Formula formula;
+        std::string text;
+        std::vector<int> words;          // those of the formula that are shown, or all of the path
+        std::vector<float> similarities; // of all words to it
+        std::vector<int> neighbours;     // without `words`; none for a path
+        std::array<glm::vec3, 2> places; // by mainDirections_
+        glm::vec3 position{0};           // on its way there
+    };
+
+    /// Works out everything that depends on the formula and on how many words there are. Returns why
+    /// that is not possible, or nothing.
+    std::string calculate(Combined& c) const {
+        const int count = shownWords();
+        c.words.clear();
+        c.neighbours.clear();
+        const auto& terms = c.formula.terms;
+        for (const Formula::Term& t : terms) {
+            if (t.word < count) c.words.push_back(t.word);
+            else if (c.formula.path) return "\"" + words_.text(t.word) + "\" is not among the words shown";
+        }
+        if (c.formula.path) {
+            c.words = wordPath(words_, terms[0].word, terms[1].word, count);
+            c.similarities.assign(count, -1.f);
+            for (const int w : c.words) {
+                const std::vector<float> s = words_.similarities(w, count);
+                for (int i = 0; i < count; ++i) c.similarities[i] = std::max(c.similarities[i], s[i]);
+            }
+            for (int k = 0; k < 2; ++k) { // the middle of what it covers
+                glm::vec3 low(1e9f), high(-1e9f);
+                for (const int w : c.words) low = glm::min(low, place(w, k)), high = glm::max(high, place(w, k));
+                c.places[k] = (low + high) / 2.f;
+            }
+            return {};
+        }
+        const std::vector<float> point = sum(words_, terms);
+        if (point.empty()) return "Nothing is left of these words";
+        c.similarities = words_.similarities(point.data(), count);
+        // Its own words are always close and say nothing new.
+        std::vector<float> others = c.similarities;
+        for (const int w : c.words) others[w] = -1;
+        c.neighbours = nearest(others, -1, kNeighbours);
+        c.places = {placeAmong(words_, c.neighbours, c.similarities), WordSet::mainDirections(point.data())};
+        return {};
+    }
+
+    /// Makes a point or path of what the user wrote, or says what is wrong with it.
+    void combine() {
+        Combined c;
+        c.formula = Formula::parse(words_, formula_);
+        formulaError_ = c.formula.error;
+        if (!formulaError_.empty()) return;
+        c.text = c.formula.text(words_);
+        formulaError_ = calculate(c);
+        if (!formulaError_.empty()) return;
+        formula_ = c.text;
+        const auto same = std::find_if(combined_.begin(), combined_.end(), [&](const Combined& o) { return o.text == c.text; });
+        if (same != combined_.end()) return choose(int(same - combined_.begin()));
+        // It comes out of its words.
+        for (const int w : c.words) c.position += target(w) / float(c.words.size());
+        if (combined_.size() == size_t(kMostCombined)) combined_.erase(combined_.begin());
+        combined_.push_back(std::move(c));
+        choose(int(combined_.size()) - 1);
+    }
+
+    /// Like select, for one of the combined points.
+    void choose(int index, bool fly = true) {
+        select(-1);
+        showOnly(-1);
+        chosen_ = index;
+        const Combined& c = combined_[index];
+        similarities_ = c.similarities;
+        neighbours_ = c.neighbours;
+        if (!fly) return;
+        float reach = 0;
+        for (const int w : c.words) reach = std::max(reach, glm::distance(target(w), c.places[mainDirections_]));
+        // For a point its closest words matter most, which may be far from those of the formula.
+        flyTo(c.places[mainDirections_], std::clamp(2.4f * reach, 3.f, c.formula.path ? kOverview : 5.f));
+    }
+
+    void calculateAgain() {
+        const std::string chosen = chosen_ >= 0 ? combined_[chosen_].text : "";
+        if (chosen_ >= 0) select(-1);
+        std::erase_if(combined_, [&](Combined& c) { return !calculate(c).empty(); });
+        for (size_t i = 0; i < combined_.size(); ++i)
+            if (combined_[i].text == chosen) choose(int(i), /*fly=*/false);
+    }
+
+    void remove(int index) {
+        if (chosen_ == index) select(-1);
+        else if (chosen_ > index) --chosen_;
+        combined_.erase(combined_.begin() + index);
+    }
+
+    /// All words are coloured by their similarity to a word or point.
+    bool comparing() const { return selected_ >= 0 || chosen_ >= 0; }
+    /// What that is, in the current arrangement.
+    glm::vec3 focus() const { return selected_ >= 0 ? target(selected_) : combined_[chosen_].places[mainDirections_]; }
 
     void flyTo(glm::vec3 center, float distance) {
         flight_ = {center, distance};
@@ -235,13 +346,15 @@ private:
     void arrange(bool mainDirections) {
         mainDirections_ = mainDirections;
         merge();
-        if (selected_ >= 0) flyTo(target(selected_), glm::distance(camera_.eye(), camera_.center()));
+        if (chosen_ >= 0) choose(chosen_);
+        else if (selected_ >= 0) flyTo(target(selected_), glm::distance(camera_.eye(), camera_.center()));
         else flyTo(glm::vec3(0), kOverview);
     }
 
     /// Where the word belongs in the current arrangement.
-    glm::vec3 target(int word) const {
-        return mainDirections_ ? words_.mainDirections(word) : words_.position(word);
+    glm::vec3 target(int word) const { return place(word, mainDirections_); }
+    glm::vec3 place(int word, bool mainDirections) const {
+        return mainDirections ? words_.mainDirections(word) : words_.position(word);
     }
 
     void moveCamera(float dt, const platform::InputState& input) {
@@ -257,7 +370,7 @@ private:
         if (factor != 1) {
             const float wanted = std::clamp(distance * factor, kNearest, 1.6f * kOverview);
             const float f = wanted / distance;
-            if (selected_ >= 0) { // stays in the middle, see below
+            if (comparing()) { // stays in the middle, see below
                 eye = center + (eye - center) * f;
             } else if (f < 1) {
                 const glm::vec3 pivot = zoomPivot(center);
@@ -281,8 +394,8 @@ private:
             if (glm::distance(center, flight_->center) < 0.002f * distance &&
                 std::abs(distance - flight_->distance) < 0.002f * distance)
                 flight_.reset();
-        } else if (selected_ >= 0) { // the camera turns and zooms around the selected word
-            const glm::vec3 shift = (target(selected_) - center) * (1 - std::exp(-5 * dt));
+        } else if (comparing()) { // the camera turns and zooms around the selected word or point
+            const glm::vec3 shift = (focus() - center) * (1 - std::exp(-5 * dt));
             center += shift;
             eye += shift;
         }
@@ -315,7 +428,19 @@ private:
     }
 
     bool highlighted(int word) const {
-        return word == selected_ || std::find(neighbours_.begin(), neighbours_.end(), word) != neighbours_.end();
+        return word == selected_ || std::find(neighbours_.begin(), neighbours_.end(), word) != neighbours_.end() ||
+               inFormula(word);
+    }
+    bool inFormula(int word) const {
+        if (chosen_ < 0) return false;
+        const std::vector<int>& words = combined_[chosen_].words;
+        return std::find(words.begin(), words.end(), word) != words.end();
+    }
+    glm::vec3 formulaColor(int word) const {
+        const Formula& f = combined_[chosen_].formula;
+        for (const Formula::Term& t : f.terms)
+            if (t.word == word && t.weight < 0) return kSubtracted;
+        return kAdded;
     }
 
     /// Pixels on screen per unit at a distance of 1.
@@ -349,13 +474,15 @@ private:
             glm::vec3 color = kUnassigned;
             float opacity = 1;
             const int c = clusters_.of(i);
-            if (selected_ >= 0) color = similarityColor(i < int(similarities_.size()) ? similarities_[i] : 0.f);
+            if (inFormula(i)) color = formulaColor(i);
+            else if (comparing()) color = similarityColor(i < int(similarities_.size()) ? similarities_[i] : 0.f);
             else if (colorClusters_ && c >= 0) color = kHues[clusters_[c].hue];
             if (only_ >= 0 && c != only_) opacity = 0.1f;
             p.color += (color - p.color) * t;
             p.opacity += (opacity - p.opacity) * t;
             light_[i] = p.color;
         }
+        for (Combined& c : combined_) c.position += (c.places[mainDirections_] - c.position) * (1 - std::exp(-4 * dt));
         merging_.count(apart_, count_);
         // The light of an orb is that of all its words.
         for (int i = n - 1; i >= 0; --i)
@@ -375,14 +502,22 @@ private:
         order_.clear();
         for (int i = 0; i < clusters_.words(); ++i)
             if (apart_[i] > 0.02f) order_.push_back({-glm::distance(points_[i].position, camera_.eye()), i});
+        for (size_t k = 0; k < combined_.size(); ++k)
+            if (!combined_[k].formula.path)
+                order_.push_back({-glm::distance(combined_[k].position, camera_.eye()), words_.size() + int(k)});
         std::sort(order_.begin(), order_.end());
         const float middle = glm::distance(camera_.eye(), camera_.center());
         // Sizes are given for a picture as large as on screen.
         const float scale = sceneSize_.y > 0 ? float(viewport_.y) / sceneSize_.y : 1.f;
         orbs_.clear();
         for (const auto& [distance, i] : order_) {
-            const Point& p = points_[i];
             const float far = std::clamp((-distance - middle) / fogDepth(middle), 0.f, 1.f);
+            if (i >= words_.size()) {
+                const int k = i - words_.size();
+                orbs_.push_back({combined_[k].position, scale * combinedRadius(k, -distance), kAdded, 0.85f, 1 - 0.5f * far});
+                continue;
+            }
+            const Point& p = points_[i];
             // Its own colour for the word that names it, and the mixture for the ones inside.
             const glm::vec3 inside = light_[i] / std::max(count_[i], 1e-3f);
             orbs_.push_back({p.position, scale * radius(i, -distance), glm::mix(inside, p.color, 0.6f), emittance(i),
@@ -392,11 +527,16 @@ private:
 
     /// Of the core of an orb, in pixels on screen.
     float radius(int word, float distance) const {
-        // Weaker than real perspective, so that near orbs do not cover the picture.
-        const float middle = glm::distance(camera_.center(), camera_.eye());
-        const float perspective = std::clamp(std::pow(middle / std::max(distance, 1e-3f), 0.5f), 0.5f, 2.2f);
         const float emphasis = word == selected_ ? 1.6f : highlighted(word) ? 1.3f : 1.f;
-        return properties_.get<float>("pointSize") * (1 + 2.4f * emittance(word)) * emphasis * perspective;
+        return properties_.get<float>("pointSize") * (1 + 2.4f * emittance(word)) * emphasis * perspective(distance);
+    }
+    float combinedRadius(int index, float distance) const {
+        return properties_.get<float>("pointSize") * (index == chosen_ ? 2.6f : 2.f) * perspective(distance);
+    }
+    /// Weaker than real perspective, so that near orbs do not cover the picture.
+    float perspective(float distance) const {
+        const float middle = glm::distance(camera_.center(), camera_.eye());
+        return std::clamp(std::pow(middle / std::max(distance, 1e-3f), 0.5f), 0.5f, 2.2f);
     }
 
     // ---- Drawing over the scene ---------------------------------------------------------------
@@ -440,6 +580,13 @@ private:
             projected_[i].radius = radius(i, projected_[i].distance);
         }
 
+        projectedCombined_.assign(combined_.size(), {});
+        for (size_t k = 0; k < combined_.size(); ++k) {
+            if (combined_[k].formula.path) continue;
+            projectedCombined_[k] = project(matrix, combined_[k].position);
+            projectedCombined_[k].radius = combinedRadius(int(k), projectedCombined_[k].distance);
+        }
+
         ImDrawList& draw = *ImGui::GetWindowDrawList();
         draw.PushClipRect(min, {min.x + size.x, min.y + size.y}, true);
         drawLinks(draw);
@@ -451,20 +598,27 @@ private:
     }
 
     void drawLinks(ImDrawList& draw) {
-        if (selected_ < 0 || projected_[selected_].visible <= 0) return;
-        const glm::vec2 from = projected_[selected_].at;
-        for (const int n : neighbours_) {
-            const glm::vec2 to = projected_[n].at;
-            if (projected_[n].visible <= 0) continue;
-            const float strength = std::clamp(similarities_[n] * 1.2f, 0.25f, 0.9f);
-            draw.AddLine({from.x, from.y}, {to.x, to.y}, color(similarityColor(similarities_[n]), strength), 1.5f);
+        auto link = [&](const Projected& a, const Projected& b, ImU32 ink, float width) {
+            if (a.visible > 0 && b.visible > 0) draw.AddLine({a.at.x, a.at.y}, {b.at.x, b.at.y}, ink, width);
+        };
+        if (!comparing()) return;
+        if (chosen_ >= 0 && combined_[chosen_].formula.path) {
+            const std::vector<int>& path = combined_[chosen_].words;
+            for (size_t k = 1; k < path.size(); ++k) link(projected_[path[k - 1]], projected_[path[k]], color(kAdded, 0.9f), 2.5f);
+            return;
         }
-        draw.AddCircle({from.x, from.y}, projected_[selected_].radius + 4, IM_COL32_WHITE, 0, 2.f);
+        const Projected& from = selected_ >= 0 ? projected_[selected_] : projectedCombined_[chosen_];
+        for (const int n : neighbours_)
+            link(from, projected_[n],
+                 color(similarityColor(similarities_[n]), std::clamp(similarities_[n] * 1.2f, 0.25f, 0.9f)), 1.5f);
+        if (chosen_ >= 0)
+            for (const int w : combined_[chosen_].words) link(from, projected_[w], color(formulaColor(w), 0.9f), 2.5f);
+        if (from.visible > 0) draw.AddCircle({from.at.x, from.at.y}, from.radius + 4, IM_COL32_WHITE, 0, 2.f);
     }
 
     struct Box {
         glm::vec2 min, max;
-        int word;
+        int word; // or words_.size() + the number of a combined point
     };
     bool isFree(const Box& box) const {
         return std::none_of(boxes_.begin(), boxes_.end(), [&](const Box& o) {
@@ -511,13 +665,18 @@ private:
             if (alpha < 0.02f || !p.inside) return;
             float strength = alpha;
             if (!always) strength *= 1 - 0.6f * std::clamp((p.distance - middle) / fogDepth(middle), 0.f, 1.f);
-            if (selected_ >= 0 && !always) strength *= 0.45f; // the comparison comes first
+            if (comparing() && !always) strength *= 0.45f; // the comparison comes first
             const int a = int(235 * strength);
             draw.AddText(ImGui::GetFont(), font, {at.x + 1, at.y + 1}, color(kBackground, strength), text.c_str());
             draw.AddText(ImGui::GetFont(), font, {at.x, at.y}, IM_COL32(236, 238, 242, a), text.c_str());
         };
+        drawCombinedLabels(draw);
         if (selected_ >= 0) label(selected_, true);
-        for (const int n : neighbours_) label(n, true);
+        if (!neighbours_.empty()) label(neighbours_[0], true);
+        if (chosen_ >= 0)
+            for (const int w : combined_[chosen_].words) label(w, true);
+        for (const int n : neighbours_)
+            if (!inFormula(n) && n != neighbours_[0]) label(n, true);
         if (hovered_ >= 0 && hovered_ < clusters_.words() && !highlighted(hovered_)) label(hovered_, true);
 
         // First the orbs with many words and much room around them, but near ones before far ones.
@@ -530,6 +689,25 @@ private:
                                   i});
         std::sort(order_.begin(), order_.end());
         for (const auto& [priority, i] : order_) label(i, false);
+    }
+
+    /// The formulas above their points, the chosen one first.
+    void drawCombinedLabels(ImDrawList& draw) {
+        auto label = [&](int k) {
+            const Projected& p = projectedCombined_[k];
+            if (!p.inside) return;
+            const char* text = combined_[k].text.c_str();
+            const ImVec2 size = ImGui::CalcTextSize(text);
+            const glm::vec2 at = glm::round(p.at + glm::vec2(-size.x / 2, -p.radius - 8 - size.y));
+            const Box box{at - glm::vec2(2, 0), at + glm::vec2(size.x + 2, size.y), words_.size() + k};
+            if (!isFree(box)) return;
+            boxes_.push_back(box);
+            draw.AddText({at.x + 1, at.y + 1}, color(kBackground), text);
+            draw.AddText({at.x, at.y}, color(kAdded), text);
+        };
+        if (chosen_ >= 0) label(chosen_);
+        for (int k = 0; k < int(combined_.size()); ++k)
+            if (k != chosen_) label(k);
     }
 
     /// Which way the axes of the grid point, in the corner of the picture as in 3D programs.
@@ -567,25 +745,34 @@ private:
     /// The word under the pointer: hovering describes it, a click selects it.
     void pick() {
         hovered_ = -1;
+        int point = -1; // a combined one
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) pressedInScene_ = pointer_.has_value();
         if (!pointer_) return;
         for (const Box& b : boxes_)
             if (b.word >= 0 && pointer_->x >= b.min.x && pointer_->x <= b.max.x && pointer_->y >= b.min.y &&
                 pointer_->y <= b.max.y)
-                hovered_ = b.word;
-        if (hovered_ < 0) {
+                (b.word < words_.size() ? hovered_ : point) = b.word;
+        if (point >= 0) point -= words_.size();
+        if (hovered_ < 0 && point < 0) {
             float best = 10; // pixels from the edge of the point
+            for (int k = 0; k < int(projectedCombined_.size()); ++k) {
+                const Projected& p = projectedCombined_[k];
+                if (!p.inside) continue;
+                const float d = glm::distance(p.at, *pointer_) - p.radius;
+                if (d < best) best = d, point = k;
+            }
             for (int i = 0; i < clusters_.words(); ++i) {
                 const Projected& p = projected_[i];
                 if (!p.inside || p.visible < 0.3f) continue;
                 const float d = glm::distance(p.at, *pointer_) - p.radius;
-                if (d < best) best = d, hovered_ = i;
+                if (d < best) best = d, hovered_ = i, point = -1;
             }
         }
         const float moved = io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left];
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && pressedInScene_ && moved < 25) {
-            if (hovered_ >= 0) select(hovered_);
+            if (point >= 0) choose(point), openTab_ = Tab::Combine;
+            else if (hovered_ >= 0) select(hovered_), openTab_ = Tab::Similar;
             else select(-1);
         } else if (hovered_ >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             ImGui::BeginTooltip();
@@ -593,8 +780,9 @@ private:
             ImGui::TextDisabled("Number %d by frequency", hovered_ + 1);
             if (const int inside = int(std::lround(count_[hovered_])) - 1; inside > 0)
                 ImGui::TextDisabled("Stands for %d more around it", inside);
-            if (selected_ >= 0 && hovered_ != selected_)
-                ImGui::TextDisabled("%.2f similar to %s", similarities_[hovered_], words_.text(selected_).c_str());
+            if (comparing() && hovered_ != selected_)
+                ImGui::TextDisabled("%.2f similar to %s", similarities_[hovered_],
+                                    (selected_ >= 0 ? words_.text(selected_) : combined_[chosen_].text).c_str());
             if (const int c = clusters_.of(hovered_); c >= 0 && clusters_.iterations() > 0)
                 ImGui::TextDisabled("Cluster: %s", clusterName(c).c_str());
             ImGui::EndTooltip();
@@ -603,45 +791,139 @@ private:
 
     // ---- Panels -------------------------------------------------------------------------------
 
+    enum class Tab { None, Similar, Combine };
+
     void wordPanel(glm::vec2 at, glm::vec2 size) {
-        if (ui::beginPanel("Similar words", at, size)) {
-            if (selected_ < 0) {
-                ImGui::TextWrapped("Click a word to see which others are used in similar contexts. Or try:");
-                ui::Flow row;
-                for (const char* example : {"music", "london", "python", "happy", "coffee", "einstein"})
-                    if (const int word = words_.find(example); word >= 0 && word < clusters_.words())
-                        if (row.button(example)) select(word);
-            } else {
-                ImGui::AlignTextToFramePadding();
-                ImGui::Text("%s", words_.text(selected_).c_str());
-                ImGui::SameLine();
-                ImGui::TextDisabled("number %d", selected_ + 1);
-                ImGui::SameLine();
-                const bool clear = ImGui::Button("Clear");
-                const std::vector<int> neighbours = neighbours_; // a click replaces them
-                int clicked = -1;
-                for (const int n : neighbours) {
-                    ImGui::PushID(n);
-                    const ImVec2 from = ImGui::GetCursorScreenPos();
-                    const float width = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight();
-                    if (ImGui::Selectable("##word", false)) clicked = n;
-                    ImDrawList& draw = *ImGui::GetWindowDrawList();
-                    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
-                    draw.AddText(from, ink, words_.text(n).c_str());
-                    const float bar = from.x + width * 0.5f, end = from.x + width - 40;
-                    const float value = std::clamp(similarities_[n], 0.f, 1.f);
-                    draw.AddRectFilled({bar, from.y + line * 0.3f}, {bar + (end - bar) * value, from.y + line * 0.75f},
-                                       color(rgb(0x338ced)), 2);
-                    char number[8];
-                    std::snprintf(number, sizeof number, "%.2f", similarities_[n]);
-                    draw.AddText({end + 6, from.y}, ink, number);
-                    ImGui::PopID();
-                }
-                if (clicked >= 0) select(clicked);
-                else if (clear) select(-1);
+        if (ui::beginPanel("Words", at, size) && ImGui::BeginTabBar("words")) {
+            const Tab open = std::exchange(openTab_, Tab::None);
+            auto tab = [&](const char* name, Tab which) {
+                return ImGui::BeginTabItem(name, nullptr, open == which ? ImGuiTabItemFlags_SetSelected : 0);
+            };
+            if (tab("Similar", Tab::Similar)) {
+                similarTab();
+                ImGui::EndTabItem();
             }
+            if (tab("Combine", Tab::Combine)) {
+                combineTab();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
         ui::endPanel();
+    }
+
+    void similarTab() {
+        if (selected_ < 0) {
+            ImGui::TextWrapped("Click a word to see which others are used in similar contexts. Or try:");
+            ui::Flow row;
+            for (const char* example : {"music", "london", "python", "happy", "coffee", "einstein"})
+                if (const int word = words_.find(example); word >= 0 && word < clusters_.words())
+                    if (row.button(example)) select(word);
+            return;
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s", words_.text(selected_).c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("number %d", selected_ + 1);
+        ImGui::SameLine();
+        const bool clear = ImGui::Button("Clear");
+        const int clicked = similarList();
+        if (clicked >= 0) select(clicked);
+        else if (clear) select(-1);
+    }
+
+    /// The neighbours and how similar they are. Returns the one that was clicked, or -1.
+    int similarList() {
+        int clicked = -1;
+        for (const int n : neighbours_) {
+            ImGui::PushID(n);
+            const ImVec2 from = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x, line = ImGui::GetTextLineHeight();
+            if (ImGui::Selectable("##word", false)) clicked = n;
+            ImDrawList& draw = *ImGui::GetWindowDrawList();
+            const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+            draw.AddText(from, ink, words_.text(n).c_str());
+            const float bar = from.x + width * 0.5f, end = from.x + width - 40;
+            const float value = std::clamp(similarities_[n], 0.f, 1.f);
+            draw.AddRectFilled({bar, from.y + line * 0.3f}, {bar + (end - bar) * value, from.y + line * 0.75f},
+                               color(rgb(0x338ced)), 2);
+            char number[8];
+            std::snprintf(number, sizeof number, "%.2f", similarities_[n]);
+            draw.AddText({end + 6, from.y}, ink, number);
+            ImGui::PopID();
+        }
+        return clicked;
+    }
+
+    /// Where the user writes a formula, with the words that fit, and finds the points made so far.
+    void combineTab() {
+        const float button = ui::Flow::buttonWidth("Show");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x);
+        const ui::TextFieldResult field =
+            ui::textField("##formula", "cake + chocolate", formula_, std::exchange(focusFormula_, false));
+        if (field.changed) formulaError_.clear();
+        ImGui::SameLine();
+        if (ImGui::Button("Show") || field.entered) combine();
+        if (!formulaError_.empty()) ImGui::TextWrapped("%s", formulaError_.c_str());
+
+        suggestions();
+        if (formula_.empty() && combined_.empty()) {
+            ImGui::TextWrapped("+ blends words, - takes a meaning away, 2* counts double, > finds a path. Try:");
+            ui::Flow row;
+            for (const char* example : {"cake + chocolate", "king - man + woman", "apple - fruit", "paris > tokyo"})
+                if (row.button(example)) formula_ = example, combine();
+        }
+
+        if (combined_.empty()) return;
+        ImGui::SeparatorText("Your points");
+        int chosen = -1;
+        ui::Flow row;
+        for (int k = int(combined_.size()) - 1; k >= 0; --k) {
+            const bool on = k == chosen_;
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (row.button(combined_[k].text.c_str())) chosen = k;
+            if (on) ImGui::PopStyleColor();
+        }
+        if (chosen >= 0) return choose(chosen), void(formula_ = combined_[chosen].text);
+        if (chosen_ < 0) return;
+
+        const bool path = combined_[chosen_].formula.path;
+        ImGui::SeparatorText(path ? "On the way" : "Closest words");
+        int clicked = -1;
+        if (path) {
+            ui::Flow words;
+            for (const int w : combined_[chosen_].words)
+                if (words.button(words_.text(w).c_str())) clicked = w;
+        } else {
+            clicked = similarList();
+        }
+        if (ImGui::Button(path ? "Remove this path" : "Remove this point")) remove(chosen_);
+        else if (clicked >= 0) select(clicked), openTab_ = Tab::Similar;
+    }
+
+    /// Words that begin like the one being written, or else what can follow it.
+    void suggestions() {
+        const std::string_view start = lastWord(formula_);
+        const size_t end = formula_.find_last_not_of(' ');
+        ui::Flow row;
+        if (!start.empty()) {
+            if (chosen_ >= 0 && formula_ == combined_[chosen_].text) return; // already shown
+            const size_t from = formula_.size() - start.size();
+            for (const int w : suggest(words_, start, 8))
+                if (row.button(words_.text(w).c_str())) {
+                    formula_.replace(from, std::string::npos, words_.text(w) + " ");
+                    formulaError_.clear();
+                    focusFormula_ = true;
+                    return;
+                }
+        } else if (end != std::string::npos && Formula::isLetter(formula_[end])) {
+            for (const char* sign : {"+", "-", ">"})
+                if (row.button(sign)) {
+                    formula_ += std::string(sign) + " ";
+                    formulaError_.clear();
+                    focusFormula_ = true;
+                }
+        }
     }
 
     void clusterPanel(glm::vec2 at, glm::vec2 size) {
@@ -706,8 +988,14 @@ private:
     int only_ = -1; // the one cluster to show
 
     int selected_ = -1, hovered_ = -1;
-    std::vector<float> similarities_; // of all words to the selected one
+    std::vector<float> similarities_; // of all words to the selected one, or to the chosen point
     std::vector<int> neighbours_;
+
+    std::vector<Combined> combined_;
+    int chosen_ = -1; // one of them; never together with selected_
+    std::string formula_, formulaError_;
+    bool focusFormula_ = false;
+    Tab openTab_ = Tab::None;
 
     struct Flight {
         glm::vec3 center;
@@ -730,7 +1018,7 @@ private:
     std::vector<Orb> orbs_;            // to draw this frame
     bool grid_ = true;
 
-    std::vector<Projected> projected_;
+    std::vector<Projected> projected_, projectedCombined_;
     std::vector<float> labels_; // opacity
     std::vector<std::pair<float, int>> order_; // of drawing, first come first served
     std::vector<Box> boxes_;    // what labels cover this frame
