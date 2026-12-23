@@ -38,7 +38,7 @@ constexpr glm::vec3 kUnassigned{0.55f, 0.57f, 0.6f};
 constexpr float kOverview = 14.f, kNearest = 0.25f; // camera distance
 /// How much further away than the middle of the picture words are at their darkest.
 float fogDepth(float middle) { return std::max(middle, 6.f); }
-constexpr int kNeighbours = 12;
+constexpr int kNeighbours = 12, kNearPlane = 20;
 constexpr int kMostCombined = 12; // points of the user, the oldest go first
 constexpr int kWordsPerFrame = 2500; // of k-means: an iteration takes a few frames and can be followed
 
@@ -233,15 +233,18 @@ private:
         if (fly) flyTo(target(word), std::min(glm::distance(camera_.eye(), camera_.center()), 5.f));
     }
 
-    /// A point made from words, or the path between two of them.
+    /// A point made from words, the path between two of them or the plane through three.
     struct Combined {
         Formula formula;
         std::string text;
         std::vector<int> words;          // those of the formula that are shown, or all of the path
         std::vector<float> similarities; // of all words to it
         std::vector<int> neighbours;     // without `words`; none for a path
+        std::vector<glm::vec3> feet;     // of a plane: below each neighbour, as a mixture of `words`
         std::array<glm::vec3, 2> places; // by mainDirections_
         glm::vec3 position{0};           // on its way there
+
+        bool isPoint() const { return formula.kind == Formula::Kind::Sum; }
     };
 
     /// Works out everything that depends on the formula and on how many words there are. Returns why
@@ -253,9 +256,9 @@ private:
         const auto& terms = c.formula.terms;
         for (const Formula::Term& t : terms) {
             if (t.word < count) c.words.push_back(t.word);
-            else if (c.formula.path) return "\"" + words_.text(t.word) + "\" is not among the words shown";
+            else if (!c.isPoint()) return "\"" + words_.text(t.word) + "\" is not among the words shown";
         }
-        if (c.formula.path) {
+        if (c.formula.kind == Formula::Kind::Path) {
             c.words = wordPath(words_, terms[0].word, terms[1].word, count);
             c.similarities.assign(count, -1.f);
             for (const int w : c.words) {
@@ -269,6 +272,20 @@ private:
             }
             return {};
         }
+        if (c.formula.kind == Formula::Kind::Plane) {
+            const std::vector<ToPlane> all =
+                compareWithPlane(words_, {terms[0].word, terms[1].word, terms[2].word}, count);
+            c.similarities.resize(count);
+            for (int i = 0; i < count; ++i) c.similarities[i] = all[i].similarity;
+            std::vector<float> others = c.similarities;
+            for (const int w : c.words) others[w] = -1;
+            c.neighbours = nearest(others, -1, kNearPlane);
+            c.feet.clear();
+            for (const int w : c.neighbours) c.feet.push_back(all[w].weights);
+            for (int k = 0; k < 2; ++k)
+                c.places[k] = (place(c.words[0], k) + place(c.words[1], k) + place(c.words[2], k)) / 3.f;
+            return {};
+        }
         const std::vector<float> point = sum(words_, terms);
         if (point.empty()) return "Nothing is left of these words";
         c.similarities = words_.similarities(point.data(), count);
@@ -280,7 +297,7 @@ private:
         return {};
     }
 
-    /// Makes a point or path of what the user wrote, or says what is wrong with it.
+    /// Makes a point, path or plane of what the user wrote, or says what is wrong with it.
     void combine() {
         Combined c;
         c.formula = Formula::parse(words_, formula_);
@@ -311,7 +328,24 @@ private:
         float reach = 0;
         for (const int w : c.words) reach = std::max(reach, glm::distance(target(w), c.places[mainDirections_]));
         // For a point its closest words matter most, which may be far from those of the formula.
-        flyTo(c.places[mainDirections_], std::clamp(2.4f * reach, 3.f, c.formula.path ? kOverview : 5.f));
+        const bool plane = c.formula.kind == Formula::Kind::Plane;
+        if (plane) // its closest words are not on it in three dimensions, but belong to the picture
+            for (const int w : c.neighbours) reach = std::max(reach, 0.8f * glm::distance(target(w), c.places[mainDirections_]));
+        flyTo(c.places[mainDirections_], std::clamp(2.4f * reach, 3.f, c.isPoint() ? 5.f : kOverview));
+        if (plane) lookOnto(c);
+    }
+
+    /// Turns the camera as little as needed to look onto a plane and not along it.
+    void lookOnto(const Combined& plane) {
+        const glm::vec3 a = target(plane.words[0]);
+        const glm::vec3 across = glm::cross(target(plane.words[1]) - a, target(plane.words[2]) - a);
+        if (glm::length(across) < 1e-4f) return; // no plane in this arrangement
+        glm::vec3 normal = glm::normalize(across);
+        const glm::vec3 view = glm::normalize(camera_.eye() - camera_.center());
+        if (glm::dot(normal, view) < 0) normal = -normal;
+        glm::vec3 wanted = glm::normalize(normal + 0.7f * view); // from the side, how far words are from it can be seen
+        wanted.z = std::clamp(wanted.z, -0.9f, 0.9f); // not from the poles, where the camera would spin
+        flight_->direction = glm::normalize(wanted);
     }
 
     void calculateAgain() {
@@ -387,12 +421,14 @@ private:
         }
         if (flight_) {
             const float t = 1 - std::exp(-5 * dt);
-            const glm::vec3 direction = (eye - center) / distance;
+            glm::vec3 direction = (eye - center) / distance;
+            if (flight_->direction) direction = glm::normalize(glm::mix(direction, *flight_->direction, t));
             center = glm::mix(center, flight_->center, t);
             distance = glm::mix(distance, flight_->distance, t);
             eye = center + direction * distance;
             if (glm::distance(center, flight_->center) < 0.002f * distance &&
-                std::abs(distance - flight_->distance) < 0.002f * distance)
+                std::abs(distance - flight_->distance) < 0.002f * distance &&
+                (!flight_->direction || glm::distance(direction, *flight_->direction) < 0.005f))
                 flight_.reset();
         } else if (comparing()) { // the camera turns and zooms around the selected word or point
             const glm::vec3 shift = (focus() - center) * (1 - std::exp(-5 * dt));
@@ -408,6 +444,7 @@ private:
         const bool dragging = held || drag != glm::vec2(0);
         if (held) drag += glm::vec2(input.mouseDeltaX(), input.mouseDeltaY());
         if (dragging) turning_ = false;
+        if (dragging && flight_) flight_->direction.reset();
         glm::vec2 by = motion_.turn(drag, dragging, dt);
         if (turning_) by.x += 12.f * dt;
         platform::InputState turn; // nothing but the turn: zooming is done above
@@ -456,6 +493,8 @@ private:
         const int n = clusters_.words();
         apart_.resize(n);
         light_.resize(n);
+        // Any word is closer to a whole plane than to a single word.
+        const float unrelated = chosen_ >= 0 && combined_[chosen_].formula.kind == Formula::Kind::Plane ? 0.2f : 0.f;
         for (int i = 0; i < n; ++i) { // parents come before their children
             Point& p = points_[i];
             const int parent = merging_.parent(i);
@@ -475,7 +514,7 @@ private:
             float opacity = 1;
             const int c = clusters_.of(i);
             if (inFormula(i)) color = formulaColor(i);
-            else if (comparing()) color = similarityColor(i < int(similarities_.size()) ? similarities_[i] : 0.f);
+            else if (comparing()) color = similarityColor(i < int(similarities_.size()) ? similarities_[i] - unrelated : 0.f);
             else if (colorClusters_ && c >= 0) color = kHues[clusters_[c].hue];
             if (only_ >= 0 && c != only_) opacity = 0.1f;
             p.color += (color - p.color) * t;
@@ -503,7 +542,7 @@ private:
         for (int i = 0; i < clusters_.words(); ++i)
             if (apart_[i] > 0.02f) order_.push_back({-glm::distance(points_[i].position, camera_.eye()), i});
         for (size_t k = 0; k < combined_.size(); ++k)
-            if (!combined_[k].formula.path)
+            if (combined_[k].isPoint())
                 order_.push_back({-glm::distance(combined_[k].position, camera_.eye()), words_.size() + int(k)});
         std::sort(order_.begin(), order_.end());
         const float middle = glm::distance(camera_.eye(), camera_.center());
@@ -582,14 +621,16 @@ private:
 
         projectedCombined_.assign(combined_.size(), {});
         for (size_t k = 0; k < combined_.size(); ++k) {
-            if (combined_[k].formula.path) continue;
+            if (!combined_[k].isPoint()) continue;
             projectedCombined_[k] = project(matrix, combined_[k].position);
             projectedCombined_[k].radius = combinedRadius(int(k), projectedCombined_[k].distance);
         }
 
         ImDrawList& draw = *ImGui::GetWindowDrawList();
         draw.PushClipRect(min, {min.x + size.x, min.y + size.y}, true);
-        drawLinks(draw);
+        if (chosen_ >= 0 && combined_[chosen_].formula.kind == Formula::Kind::Plane)
+            drawPlane(draw, matrix, combined_[chosen_]);
+        else drawLinks(draw);
         boxes_.clear();
         drawLabels(draw);
         drawAxes(draw);
@@ -602,7 +643,7 @@ private:
             if (a.visible > 0 && b.visible > 0) draw.AddLine({a.at.x, a.at.y}, {b.at.x, b.at.y}, ink, width);
         };
         if (!comparing()) return;
-        if (chosen_ >= 0 && combined_[chosen_].formula.path) {
+        if (chosen_ >= 0 && combined_[chosen_].formula.kind == Formula::Kind::Path) {
             const std::vector<int>& path = combined_[chosen_].words;
             for (size_t k = 1; k < path.size(); ++k) link(projected_[path[k - 1]], projected_[path[k]], color(kAdded, 0.9f), 2.5f);
             return;
@@ -614,6 +655,70 @@ private:
         if (chosen_ >= 0)
             for (const int w : combined_[chosen_].words) link(from, projected_[w], color(formulaColor(w), 0.9f), 2.5f);
         if (from.visible > 0) draw.AddCircle({from.at.x, from.at.y}, from.radius + 4, IM_COL32_WHITE, 0, 2.f);
+    }
+
+    /// The part of a plane around its three words and the points below its nearest words, with lines from
+    /// these words down to it.
+    void drawPlane(ImDrawList& draw, const glm::mat4& matrix, const Combined& plane) const {
+        std::array<glm::vec3, 3> corners;
+        for (int k = 0; k < 3; ++k) corners[k] = points_[plane.words[k]].position;
+        auto mixture = [&](glm::vec3 w) { return w.x * corners[0] + w.y * corners[1] + w.z * corners[2]; };
+
+        // Corners of a surface or line, without what is behind the camera.
+        auto onScreen = [&](std::initializer_list<glm::vec3> shape) {
+            std::vector<ImVec2> points;
+            const float nearest = camera_.nearPlane();
+            glm::vec4 last = matrix * glm::vec4(*(shape.end() - 1), 1);
+            auto add = [&](glm::vec4 p) {
+                points.push_back({sceneMin_.x + sceneSize_.x * (0.5f + 0.5f * p.x / p.w),
+                                  sceneMin_.y + sceneSize_.y * (0.5f - 0.5f * p.y / p.w)});
+            };
+            for (const glm::vec3& corner : shape) {
+                const glm::vec4 p = matrix * glm::vec4(corner, 1);
+                if ((p.w > nearest) != (last.w > nearest))
+                    add(glm::mix(last, p, (nearest * 1.01f - last.w) / (p.w - last.w)));
+                if (p.w > nearest) add(p);
+                last = p;
+            }
+            return points;
+        };
+        auto line = [&](glm::vec3 a, glm::vec3 b, ImU32 ink, float width) {
+            const std::vector<ImVec2> ends = onScreen({a, b});
+            if (ends.size() >= 2) draw.AddLine(ends[0], ends[1], ink, width);
+        };
+
+        const glm::vec3 u = corners[1] - corners[0], across = glm::cross(u, corners[2] - corners[0]);
+        if (glm::length(across) > 1e-4f) {
+            const glm::vec3 x = glm::normalize(u), y = glm::normalize(glm::cross(across, x));
+            glm::vec2 low(0), high(0);
+            auto include = [&](glm::vec3 p) {
+                const glm::vec2 at(glm::dot(p - corners[0], x), glm::dot(p - corners[0], y));
+                low = glm::min(low, at), high = glm::max(high, at);
+            };
+            for (const glm::vec3& c : corners) include(c);
+            for (const glm::vec3& f : plane.feet) include(mixture(f));
+            const glm::vec2 margin(0.08f * std::max(high.x - low.x, high.y - low.y));
+            low -= margin, high += margin;
+            auto at = [&](float s, float t) {
+                return corners[0] + glm::mix(low.x, high.x, s) * x + glm::mix(low.y, high.y, t) * y;
+            };
+            const std::vector<ImVec2> area = onScreen({at(0, 0), at(1, 0), at(1, 1), at(0, 1)});
+            if (area.size() >= 3) draw.AddConvexPolyFilled(area.data(), int(area.size()), color(kAdded, 0.06f));
+            constexpr int kLines = 8;
+            for (int k = 0; k <= kLines; ++k) {
+                const float s = float(k) / kLines;
+                line(at(s, 0), at(s, 1), color(kAdded, 0.16f), 1);
+                line(at(0, s), at(1, s), color(kAdded, 0.16f), 1);
+            }
+        }
+        for (int k = 0; k < 3; ++k) line(corners[k], corners[(k + 1) % 3], color(kAdded, 0.9f), 2.5f);
+        for (size_t k = 0; k < plane.neighbours.size(); ++k) {
+            const int word = plane.neighbours[k];
+            const glm::vec3 foot = mixture(plane.feet[k]);
+            const ImU32 ink = color(similarityColor(plane.similarities[word]), 0.5f);
+            line(points_[word].position, foot, ink, 1);
+            if (const Projected p = project(matrix, foot); p.inside) draw.AddCircleFilled({p.at.x, p.at.y}, 2.5f, ink);
+        }
     }
 
     struct Box {
@@ -672,9 +777,12 @@ private:
         };
         drawCombinedLabels(draw);
         if (selected_ >= 0) label(selected_, true);
-        if (!neighbours_.empty()) label(neighbours_[0], true);
+        // The closest word is the answer to a sum, but a plane is nothing without its three words.
+        const bool answerFirst = chosen_ < 0 || combined_[chosen_].isPoint();
+        if (answerFirst && !neighbours_.empty()) label(neighbours_[0], true);
         if (chosen_ >= 0)
             for (const int w : combined_[chosen_].words) label(w, true);
+        if (!answerFirst && !neighbours_.empty()) label(neighbours_[0], true);
         for (const int n : neighbours_)
             if (!inFormula(n) && n != neighbours_[0]) label(n, true);
         if (hovered_ >= 0 && hovered_ < clusters_.words() && !highlighted(hovered_)) label(hovered_, true);
@@ -780,7 +888,9 @@ private:
             ImGui::TextDisabled("Number %d by frequency", hovered_ + 1);
             if (const int inside = int(std::lround(count_[hovered_])) - 1; inside > 0)
                 ImGui::TextDisabled("Stands for %d more around it", inside);
-            if (comparing() && hovered_ != selected_)
+            if (chosen_ >= 0 && combined_[chosen_].formula.kind == Formula::Kind::Plane)
+                ImGui::TextDisabled("%.2f close to the plane", similarities_[hovered_]);
+            else if (comparing() && hovered_ != selected_)
                 ImGui::TextDisabled("%.2f similar to %s", similarities_[hovered_],
                                     (selected_ >= 0 ? words_.text(selected_) : combined_[chosen_].text).c_str());
             if (const int c = clusters_.of(hovered_); c >= 0 && clusters_.iterations() > 0)
@@ -868,9 +978,11 @@ private:
 
         suggestions();
         if (formula_.empty() && combined_.empty()) {
-            ImGui::TextWrapped("+ blends words, - takes a meaning away, 2* counts double, > finds a path. Try:");
+            ImGui::TextWrapped("+ blends words, - takes a meaning away, 2* counts double, > finds a path, and three words with "
+                               "commas make a plane. Try:");
             ui::Flow row;
-            for (const char* example : {"cake + chocolate", "king - man + woman", "apple - fruit", "paris > tokyo"})
+            for (const char* example : {"cake + chocolate", "king - man + woman", "apple - fruit", "paris > tokyo",
+                                        "cake, coffee, music"})
                 if (row.button(example)) formula_ = example, combine();
         }
 
@@ -887,8 +999,9 @@ private:
         if (chosen >= 0) return choose(chosen), void(formula_ = combined_[chosen].text);
         if (chosen_ < 0) return;
 
-        const bool path = combined_[chosen_].formula.path;
-        ImGui::SeparatorText(path ? "On the way" : "Closest words");
+        const Formula::Kind kind = combined_[chosen_].formula.kind;
+        const bool path = kind == Formula::Kind::Path, plane = kind == Formula::Kind::Plane;
+        ImGui::SeparatorText(path ? "On the way" : plane ? "Closest to the plane" : "Closest words");
         int clicked = -1;
         if (path) {
             ui::Flow words;
@@ -897,7 +1010,7 @@ private:
         } else {
             clicked = similarList();
         }
-        if (ImGui::Button(path ? "Remove this path" : "Remove this point")) remove(chosen_);
+        if (ImGui::Button(path ? "Remove this path" : plane ? "Remove this plane" : "Remove this point")) remove(chosen_);
         else if (clicked >= 0) select(clicked), openTab_ = Tab::Similar;
     }
 
@@ -917,8 +1030,9 @@ private:
                     return;
                 }
         } else if (end != std::string::npos && Formula::isLetter(formula_[end])) {
-            for (const char* sign : {"+", "-", ">"})
+            for (const char* sign : {"+", "-", ">", ","})
                 if (row.button(sign)) {
+                    if (*sign == ',') formula_.resize(end + 1);
                     formula_ += std::string(sign) + " ";
                     formulaError_.clear();
                     focusFormula_ = true;
@@ -1000,6 +1114,7 @@ private:
     struct Flight {
         glm::vec3 center;
         float distance;
+        std::optional<glm::vec3> direction{}; // from the center to the camera, if it changes
     };
     core::PerspectiveCamera camera_{{0.35f * kOverview, -0.88f * kOverview, 0.32f * kOverview}, {0, 0, 0}};
     core::OrbitalControls orbit_{0.005f, 0.f, {0, 0, 0}};

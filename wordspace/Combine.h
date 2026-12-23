@@ -3,6 +3,7 @@
 #include "WordSet.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -19,13 +20,15 @@ namespace wordspace {
 ///   king - man + woman     what `king` would be for a woman (analogy)
 ///   2*cake + chocolate     closer to cake
 ///   cold > hot             the way from one word to the other
+///   cake, coffee, music    the plane through three words
 struct Formula {
+    enum class Kind { Sum, Path, Plane };
     struct Term {
         int word;
         float weight; ///< negative = subtracted
     };
     std::vector<Term> terms;
-    bool path = false;
+    Kind kind = Kind::Sum;
     std::string error; ///< what is wrong with it, for the user; empty if it can be used
 
     static Formula parse(const WordSet& set, std::string_view text) {
@@ -63,7 +66,10 @@ struct Formula {
                 if (take('-')) weight = -weight;
                 else if (!take('+')) sign = false;
             }
-            if (!f.terms.empty() && take('>')) f.path = true;
+            if (!f.terms.empty()) {
+                if (take('>')) f.kind = Kind::Path;
+                else if (take(',')) f.kind = Kind::Plane;
+            }
             if (const auto factor = number()) {
                 weight *= *factor;
                 take('*');
@@ -85,16 +91,24 @@ struct Formula {
             f.terms.push_back({word, weight});
         }
         if (f.terms.size() < 2) return failed("Combine it with another word");
-        if (f.path && (f.terms.size() != 2 || f.terms[0].weight != 1 || f.terms[1].weight != 1 ||
-                       f.terms[0].word == f.terms[1].word))
-            return failed("A path leads from one word to another");
+        if (f.kind == Kind::Sum) return f;
+        const size_t needed = f.kind == Kind::Path ? 2 : 3;
+        bool valid = f.terms.size() == needed;
+        for (size_t i = 0; i < f.terms.size(); ++i) {
+            valid &= f.terms[i].weight == 1;
+            for (size_t j = 0; j < i; ++j) valid &= f.terms[i].word != f.terms[j].word;
+        }
+        if (!valid)
+            return failed(f.kind == Kind::Path ? "A path leads from one word to another"
+                                               : "A plane goes through three different words");
         return f;
     }
 
     std::string text(const WordSet& set) const {
         std::string s;
         for (const Term& t : terms) {
-            if (!s.empty()) s += path ? " > " : t.weight < 0 ? " - " : " + ";
+            if (kind == Kind::Plane) s += s.empty() ? "" : ", ";
+            else if (!s.empty()) s += kind == Kind::Path ? " > " : t.weight < 0 ? " - " : " + ";
             else if (t.weight < 0) s += "-";
             if (std::abs(t.weight) != 1) {
                 char factor[24];
@@ -192,6 +206,32 @@ inline std::vector<int> wordPath(const WordSet& set, int from, int to, int count
         return path;
     }
     return {from, to};
+}
+
+/// How a word lies to the plane through three words.
+struct ToPlane {
+    glm::vec3 weights; ///< the nearest point of the plane is this mixture of the three; they add up to 1
+    float similarity;  ///< 1 on the plane; at any distance what the cosine similarity of two words that far apart is
+};
+
+/// The first `count` words and the plane through `corners`, three different words, in the space of the
+/// embeddings. All of them have unit length, so their similarities say everything about their distances.
+inline std::vector<ToPlane> compareWithPlane(const WordSet& set, const std::array<int, 3>& corners, int count) {
+    const int n = set.dimensions();
+    auto between = [&](int i, int j) { return dot(set.vector(corners[i]), set.vector(corners[j]), n); };
+    const float ab = between(0, 1), ac = between(0, 2), bc = between(1, 2);
+    // From the first corner, u and v lead to the others.
+    const float uu = 2 - 2 * ab, vv = 2 - 2 * ac, uv = bc - ab - ac + 1, determinant = uu * vv - uv * uv;
+    std::array<std::vector<float>, 3> to;
+    for (int k = 0; k < 3; ++k) to[k] = set.similarities(corners[k], count);
+    std::vector<ToPlane> words(count);
+    for (int w = 0; w < count; ++w) {
+        const float a = to[0][w], pu = to[1][w] - a - ab + 1, pv = to[2][w] - a - ac + 1;
+        const float x = (pu * vv - pv * uv) / determinant, y = (pv * uu - pu * uv) / determinant;
+        const float squaredDistance = std::max(2 - 2 * a - x * pu - y * pv, 0.f);
+        words[w] = {{1 - x - y, x, y}, 1 - squaredDistance / 2};
+    }
+    return words;
 }
 
 /// The UMAP layout is not a formula, so a new point goes to its most similar words (best first).
