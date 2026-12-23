@@ -1,5 +1,6 @@
 // Word Space without a window: the word file, the similarity search, the clustering, the merging of
 // close words, the formulas and the movement of the camera.
+#include "Arm.h"
 #include "Clusters.h"
 #include "Combine.h"
 #include "Merging.h"
@@ -241,6 +242,47 @@ void planes(const WordSet& set) {
     }
     CHECK(words[set.find("chocolate")].similarity > words[set.find("winter")].similarity + 0.2f);
 }
+
+/// Whether a point is between the rings of an arm.
+bool isInside(const Arm& arm, glm::vec3 from, glm::vec3 to, glm::vec3 point) {
+    const float t = glm::dot(point - from, to - from) / glm::dot(to - from, to - from) * Arm::kRings;
+    if (t < 0 || t > Arm::kRings) return false;
+    const int ring = std::min(int(t), Arm::kRings - 1);
+    // Every ring goes around the middle of the arm, and so does its cut through the point. Inside is where
+    // the same side of all edges is.
+    const glm::vec3 axis = glm::normalize(to - from);
+    auto corner = [&](int side) {
+        side %= Arm::kSides;
+        return glm::mix(arm.rings[ring][side], arm.rings[ring + 1][side], t - float(ring));
+    };
+    const glm::vec3 middle = from + (to - from) * (t / Arm::kRings);
+    for (int s = 0; s < Arm::kSides; ++s) { // the triangles from the middle to each edge
+        const glm::vec3 a = corner(s), b = corner(s + 1);
+        const float u = glm::dot(glm::cross(a - middle, point - middle), axis);
+        const float v = glm::dot(glm::cross(b - a, point - a), axis);
+        const float w = glm::dot(glm::cross(middle - b, point - b), axis);
+        if (u >= 0 && v >= 0 && w >= 0) return true;
+    }
+    return false;
+}
+
+void arms(const WordSet& set) {
+    const glm::vec3 from = (set.mainDirections(set.find("cake")) + set.mainDirections(set.find("music"))) / 2.f;
+    for (const char* text : {"chocolate", "songs", "espresso", "the"}) {
+        const int word = set.find(text);
+        const glm::vec3 to = set.mainDirections(word);
+        std::vector<glm::vec3> others;
+        for (int i = 0; i < set.size(); ++i)
+            if (i != word) others.push_back(set.mainDirections(i));
+        const Arm arm = Arm::make(from, to, others), whole = Arm::make(from, to, {});
+        auto inside = [&](const Arm& a) {
+            return std::count_if(others.begin(), others.end(), [&](glm::vec3 p) { return isInside(a, from, to, p); });
+        };
+        CHECK(inside(whole) > 10); // so there is something to leave out
+        CHECK(inside(arm) == 0);
+        CHECK(isInside(arm, from, to, glm::mix(from, to, 0.999f)));
+    }
+}
 } // namespace
 
 int main() {
@@ -252,6 +294,7 @@ int main() {
     motion();
     formulas(set);
     planes(set);
+    arms(set);
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }

@@ -80,9 +80,10 @@ words is a point, placed by the main directions of its embedding.
   PCA view the point is where the formula puts it; UMAP is not a formula, so there it is drawn among its most
   similar words. `cold > hot` finds a path of words in
   small steps.
-- **Plane:** `cake, coffee, music` shows the plane through three words and the 20 words closest to it. The distance
-  is measured in the embeddings, so in the 3D view these words can be off the plane; a line leads from each to
-  its nearest point on the plane. The numbers are on the scale of the similarity: 1 is on the plane.
+- **Plane:** `cake, coffee, music` defines a plane through three words in the space of the embeddings and finds the
+  20 words closest to it there. The numbers are on the scale of the similarity: 1 is on the plane. In 3D it is a
+  volume with an arm to each of these words (`wordspace/Arm.h`). Other words that only the projection to 3D
+  brings near are left out by dents. Its outline has no further meaning.
 - **Clusters:** spherical k-means (`wordspace/Clusters.h`) runs a few thousand words per frame, so it can be
   watched. It works on the embeddings, like the similarity; the 3D positions are only for display. A cluster is
   named after frequent words near its centre, and a click on it in the list shows it alone.
