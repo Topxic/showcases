@@ -1,7 +1,12 @@
-// Word Space without a window: the word file, the similarity search, the clustering and the zoom.
+// Word Space without a window: the word file, the similarity search, the clustering, the merging of
+// close words and the movement of the camera.
 #include "Clusters.h"
+#include "Merging.h"
+#include "Motion.h"
 #include "WordSet.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <set>
 
@@ -88,17 +93,77 @@ void clustering(const WordSet& set) {
     CHECK(more.count() == 3);
 }
 
-void zoom() {
-    const Reveal reveal;
-    auto shown = [&](float distance) {
+void merging(const WordSet& set) {
+    std::vector<glm::vec3> places;
+    for (int i = 0; i < set.size(); ++i) places.push_back(set.position(i));
+    Merging merging;
+    merging.build(places);
+
+    CHECK(merging.parent(0) == -1);
+    for (int i : {1, 2, 50, 1234, 19999}) { // compared with looking at every more frequent word
+        float best = 1e9f;
+        for (int k = 0; k < i; ++k) best = std::min(best, glm::distance(places[i], places[k]));
+        CHECK(merging.parent(i) >= 0 && merging.parent(i) < i);
+        CHECK(std::abs(merging.gap(i) - best) < 1e-4f);
+        CHECK(std::abs(glm::distance(places[i], places[merging.parent(i)]) - best) < 1e-4f);
+    }
+
+    std::vector<float> apart(set.size()), count;
+    // Points at a distance, for a picture 850 pixels high. Every word is in exactly one of them.
+    auto points = [&](float distance) {
         int n = 0;
-        for (int i = 0; i < 20000; ++i) n += Reveal::visibility(distance, reveal.distance(i)) > 0;
+        for (int i = 0; i < set.size(); ++i) {
+            apart[i] = Merging::apart(merging.gap(i) * 920 / distance, 45);
+            n += apart[i] > 0;
+        }
+        merging.count(apart, count);
+        double sum = 0;
+        for (float c : count) sum += c;
+        CHECK(std::abs(sum - set.size()) < 1);
         return n;
     };
-    CHECK(std::abs(shown(reveal.overview) - int(reveal.fromAfar)) <= 1);
-    CHECK(shown(reveal.overview / 2) > 4 * shown(reveal.overview));
-    CHECK(shown(reveal.overview / 5) == 20000);
-    CHECK(Reveal::visibility(0.1f, reveal.distance(19999)) == 1);
+    const int fromAfar = points(14);
+    CHECK(fromAfar > 100 && fromAfar < 1000);
+    CHECK(points(7) > 3 * fromAfar);
+    CHECK(points(0.01f) > 19000);
+
+    std::vector<uint8_t> groups;
+    for (int i = 0; i < set.size(); ++i) groups.push_back(i % 3 == 0);
+    merging.build(places, groups);
+    int mixed = 0;
+    for (int i = 0; i < set.size(); ++i)
+        if (merging.parent(i) >= 0) mixed += groups[i] != groups[merging.parent(i)];
+    CHECK(mixed == 0);
+}
+
+void motion() {
+    // Drags 300 pixels in 0.3 s, holds or lets go, and waits.
+    auto turn = [](float fps, bool letGo) {
+        Motion motion;
+        const float dt = 1 / fps;
+        float way = 0, first = 0;
+        for (int i = 0; i < int(0.3f * fps + 0.5f); ++i) {
+            const float by = motion.turn({1000 * dt, 0}, true, dt).x;
+            if (i == 0) first = by / (1000 * dt);
+            way += by;
+        }
+        CHECK(first < 1); // starts gently
+        for (int i = 0; i < int(fps / 2); ++i) way += motion.turn({}, !letGo, dt).x;
+        if (!letGo) CHECK(std::abs(motion.turn({}, false, dt).x) < 0.1f); // no glide after holding still
+        for (int i = 0; i < int(3 * fps); ++i) way += motion.turn({}, false, dt).x;
+        CHECK(motion.turn({}, false, dt).x == 0); // stops
+        return way;
+    };
+    CHECK(std::abs(turn(60, false) - 300) < 30);
+    CHECK(turn(60, true) > 450);
+    CHECK(std::abs(turn(30, true) - turn(120, true)) < 30);
+
+    Motion motion;
+    const float first = motion.zoom(1, 1 / 60.f);
+    CHECK(first > 0 && first < 0.3f);
+    float zoomed = first;
+    for (int i = 0; i < 120; ++i) zoomed += motion.zoom(0, 1 / 60.f);
+    CHECK(std::abs(zoomed - 1) < 1e-3f);
 }
 } // namespace
 
@@ -107,7 +172,8 @@ int main() {
     wordFile(set);
     similarWords(set);
     clustering(set);
-    zoom();
+    merging(set);
+    motion();
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }

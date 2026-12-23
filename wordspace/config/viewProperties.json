@@ -9,13 +9,13 @@
         "type": "int"
     },
     {
-        "default": 900,
-        "max": 3000,
-        "min": 50,
-        "name": "wordsFromAfar",
-        "label": "From afar",
+        "default": 45.0,
+        "max": 150.0,
+        "min": 10.0,
+        "name": "mergeDistance",
+        "label": "Merge below",
         "role": "default",
-        "type": "int"
+        "type": "float"
     },
     {
         "default": 110,
@@ -27,11 +27,11 @@
         "type": "int"
     },
     {
-        "default": 3.2,
+        "default": 2.8,
         "max": 10.0,
         "min": 1.0,
         "name": "pointSize",
-        "label": "Point size",
+        "label": "Orb size",
         "role": "default",
         "type": "float"
     }

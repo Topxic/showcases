@@ -63,10 +63,13 @@ Parameters live in `<app>/config/*.json` (same format as the old projects, plus 
 `wordspace` shows which words are used in similar contexts. Each of the 20,000 most common English
 words is a point, and similar words are close together.
 
-- **Zoom:** from afar only the most common words are drawn. A word appears within a distance that
-  depends on its frequency rank (`Reveal` in `wordspace/WordSet.h`), so halving the distance shows about
-  five times as many. Scrolling zooms in on the word or point under the pointer. Labels go to frequent and near
-  words first, as far as there is room.
+- **Zoom:** words too close to tell apart on screen are merged into one orb, named after the most
+  common of them (`wordspace/Merging.h`). The more words an orb holds, the brighter it glows, and it splits up on
+  the way in, down to single words. Scrolling zooms in on the word or point under the pointer.
+- **Orientation:** a floor grid whose lines get finer on the way in, with the x axis in red and the
+  y axis in green, and the directions of the axes in the corner.
+- **Camera:** turning and zooming have weight, so they start gently and glide to a stop
+  (`wordspace/Motion.h`).
 - **Similar words:** a click compares the word with all others (cosine similarity), colours them by
   it and links the 12 nearest.
 - **Clusters:** spherical k-means (`wordspace/Clusters.h`) runs a few thousand words per frame, so it can be
@@ -123,7 +126,8 @@ tests below now guard the current output against changes.
 - **Shader checks** (`ctest -L shader`): every `.vert`, `.frag` and `.comp` of the five apps
   through SPIR-V to GLSL 430 (desktop) and, when Naga is found, to WGSL (web), so a shader that
   would only break the web build fails on the desktop.
-- **`wordspace_tests`**: the word file, the similarity search, the clustering and the zoom, without a window.
+- **`wordspace_tests`**: the word file, the similarity search, the clustering, the merging and the camera
+  movement, without a window.
 - **Render regression tests** (`ctest -L render`): each app runs headless with a fixed frame
   time and quality, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
   and smoke3d at frame 60, cloud at 3, wordspace at 400, pathtracer at 40 and, for its preview, at 2). `cloud` uses a fixed noise seed in
