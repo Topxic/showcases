@@ -208,10 +208,15 @@ inline std::vector<int> wordPath(const WordSet& set, int from, int to, int count
     return {from, to};
 }
 
-/// How close the first `count` words are to the plane through `corners`, three different words, in the space
-/// of the embeddings: 1 on the plane, and at any distance the cosine similarity of two words that far apart.
-/// All words have unit length, so the similarities to the corners say everything about the distances.
-inline std::vector<float> similaritiesToPlane(const WordSet& set, const std::array<int, 3>& corners, int count) {
+/// How a word lies to the plane through three words.
+struct ToPlane {
+    glm::vec3 weights; ///< the nearest point of the plane is this mixture of the three; they add up to 1
+    float similarity;  ///< 1 on the plane; at any distance what the cosine similarity of two words that far apart is
+};
+
+/// The first `count` words and the plane through `corners`, three different words, in the space of the
+/// embeddings. All of them have unit length, so their similarities say everything about their distances.
+inline std::vector<ToPlane> compareWithPlane(const WordSet& set, const std::array<int, 3>& corners, int count) {
     const int n = set.dimensions();
     auto between = [&](int i, int j) { return dot(set.vector(corners[i]), set.vector(corners[j]), n); };
     const float ab = between(0, 1), ac = between(0, 2), bc = between(1, 2);
@@ -219,14 +224,14 @@ inline std::vector<float> similaritiesToPlane(const WordSet& set, const std::arr
     const float uu = 2 - 2 * ab, vv = 2 - 2 * ac, uv = bc - ab - ac + 1, determinant = uu * vv - uv * uv;
     std::array<std::vector<float>, 3> to;
     for (int k = 0; k < 3; ++k) to[k] = set.similarities(corners[k], count);
-    std::vector<float> result(count);
+    std::vector<ToPlane> words(count);
     for (int w = 0; w < count; ++w) {
         const float a = to[0][w], pu = to[1][w] - a - ab + 1, pv = to[2][w] - a - ac + 1;
         const float x = (pu * vv - pv * uv) / determinant, y = (pv * uu - pu * uv) / determinant;
         const float squaredDistance = std::max(2 - 2 * a - x * pu - y * pv, 0.f);
-        result[w] = 1 - squaredDistance / 2;
+        words[w] = {{1 - x - y, x, y}, 1 - squaredDistance / 2};
     }
-    return result;
+    return words;
 }
 
 /// The UMAP layout is not a formula, so a new point goes to its most similar words (best first).

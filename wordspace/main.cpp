@@ -3,9 +3,9 @@
 // all words there, as an orb that glows with their number and splits up on the way in; a click compares a word
 // with all others, formulas such as "king - man + woman" make new points, and k-means finds groups, all live
 // on the embeddings.
+#include "Arm.h"
 #include "Clusters.h"
 #include "Combine.h"
-#include "Hull.h"
 #include "Merging.h"
 #include "Motion.h"
 #include "Panels.h"
@@ -244,6 +244,8 @@ private:
         std::vector<int> neighbours;     // without `words`; none for a path
         std::array<glm::vec3, 2> places; // by mainDirections_
         glm::vec3 position{0};           // on its way there
+        std::vector<std::array<Arm, 2>> arms; // of a plane, to each neighbour; by mainDirections_
+        float arrangement = 0;                // between the two, on its way to mainDirections_
 
         bool isPoint() const { return formula.kind == Formula::Kind::Sum; }
     };
@@ -274,10 +276,28 @@ private:
             return {};
         }
         if (c.formula.kind == Formula::Kind::Plane) {
-            c.similarities = similaritiesToPlane(words_, {terms[0].word, terms[1].word, terms[2].word}, count);
+            const std::vector<ToPlane> all =
+                compareWithPlane(words_, {terms[0].word, terms[1].word, terms[2].word}, count);
+            c.similarities.resize(count);
+            for (int i = 0; i < count; ++i) c.similarities[i] = all[i].similarity;
             std::vector<float> others = c.similarities;
             for (const int w : c.words) others[w] = -1;
             c.neighbours = nearest(others, -1, kNearPlane);
+            for (const int w : c.neighbours) others[w] = -1;
+            c.arms.assign(c.neighbours.size(), {});
+            for (int k = 0; k < 2; ++k) {
+                std::vector<glm::vec3> outside;
+                for (int i = 0; i < count; ++i)
+                    if (others[i] != -1) outside.push_back(place(i, k));
+                for (size_t i = 0; i < c.neighbours.size(); ++i) {
+                    // From the point of the triangle that is about the closest in the space of the embeddings.
+                    glm::vec3 weights = glm::max(all[c.neighbours[i]].weights, 0.f);
+                    weights /= weights.x + weights.y + weights.z;
+                    const glm::vec3 from = weights.x * place(c.words[0], k) + weights.y * place(c.words[1], k) +
+                                           weights.z * place(c.words[2], k);
+                    c.arms[i][k] = Arm::make(from, place(c.neighbours[i], k), outside);
+                }
+            }
             for (int k = 0; k < 2; ++k)
                 c.places[k] = (place(c.words[0], k) + place(c.words[1], k) + place(c.words[2], k)) / 3.f;
             return {};
@@ -308,6 +328,7 @@ private:
         // It comes out of its words.
         for (const int w : c.words) c.position += target(w) / float(c.words.size());
         if (combined_.size() == size_t(kMostCombined)) combined_.erase(combined_.begin());
+        c.arrangement = float(mainDirections_);
         combined_.push_back(std::move(c));
         choose(int(combined_.size()) - 1);
     }
@@ -517,7 +538,10 @@ private:
             p.opacity += (opacity - p.opacity) * t;
             light_[i] = p.color;
         }
-        for (Combined& c : combined_) c.position += (c.places[mainDirections_] - c.position) * (1 - std::exp(-4 * dt));
+        for (Combined& c : combined_) {
+            c.position += (c.places[mainDirections_] - c.position) * (1 - std::exp(-4 * dt));
+            c.arrangement += (float(mainDirections_) - c.arrangement) * fast;
+        }
         merging_.count(apart_, count_);
         // The light of an orb is that of all its words.
         for (int i = n - 1; i >= 0; --i)
@@ -653,9 +677,8 @@ private:
         if (from.visible > 0) draw.AddCircle({from.at.x, from.at.y}, from.radius + 4, IM_COL32_WHITE, 0, 2.f);
     }
 
-    /// The plane as a volume that reaches from its three words to the ones closest to it: the convex hull of
-    /// all of them. As the PCA view is linear, there it is the exact picture of their hull in the space of the
-    /// embeddings.
+    /// The plane as a volume that reaches from its three words to the ones closest to it, and leaves out all
+    /// others, which only the projection to three dimensions brings near.
     void drawPlane(ImDrawList& draw, const glm::mat4& matrix, const Combined& plane) const {
         std::array<glm::vec3, 3> corners;
         for (int k = 0; k < 3; ++k) corners[k] = points_[plane.words[k]].position;
@@ -683,25 +706,29 @@ private:
             if (ends.size() >= 2) draw.AddLine(ends[0], ends[1], ink, width);
         };
 
-        std::vector<glm::vec3> hull(corners.begin(), corners.end());
-        for (const int word : plane.neighbours) hull.push_back(points_[word].position);
-        const auto faces = convexHull(hull);
         const ImDrawListFlags flags = draw.Flags;
         draw.Flags &= ~ImDrawListFlags_AntiAliasedFill; // it would leave seams between the faces
-        for (const auto& [a, b, c] : faces) {
-            const glm::vec3 normal = glm::normalize(glm::cross(hull[b] - hull[a], hull[c] - hull[a]));
-            const glm::vec3 view = glm::normalize(camera_.eye() - (hull[a] + hull[b] + hull[c]) / 3.f);
-            // Like glass, denser where it is seen from the side. That shows the shape.
-            const float alpha = 0.05f + 0.13f * (1 - std::abs(glm::dot(normal, view)));
-            const std::vector<ImVec2> area = onScreen({hull[a], hull[b], hull[c]});
-            if (area.size() >= 3) draw.AddConvexPolyFilled(area.data(), int(area.size()), color(kVolume, alpha));
+        for (const auto& arms : plane.arms) {
+            auto at = [&](int ring, int side) {
+                side %= Arm::kSides;
+                return glm::mix(arms[0].rings[ring][side], arms[1].rings[ring][side], plane.arrangement);
+            };
+            for (int r = 0; r < Arm::kRings; ++r)
+                for (int s = 0; s < Arm::kSides; ++s) {
+                    const glm::vec3 a = at(r, s), b = at(r, s + 1), c = at(r + 1, s + 1), d = at(r + 1, s);
+                    const glm::vec3 across = glm::cross(c - a, d - b);
+                    const float size = glm::length(across);
+                    if (size < 1e-9f) continue;
+                    // Like glass, denser where it is seen from the side. That shows the shape.
+                    const float facing = std::abs(glm::dot(across / size, glm::normalize(camera_.eye() - a)));
+                    const std::vector<ImVec2> area = onScreen({a, b, c, d});
+                    if (area.size() >= 3)
+                        draw.AddConvexPolyFilled(area.data(), int(area.size()), color(kVolume, 0.04f + 0.16f * (1 - facing)));
+                }
         }
         const std::vector<ImVec2> middle = onScreen({corners[0], corners[1], corners[2]});
         if (middle.size() >= 3) draw.AddConvexPolyFilled(middle.data(), int(middle.size()), color(kAdded, 0.14f));
         draw.Flags = flags;
-        for (const auto& [a, b, c] : faces) // every edge belongs to two faces, once in each direction
-            for (const auto& [from, to] : {std::pair(a, b), std::pair(b, c), std::pair(c, a)})
-                if (from < to) line(hull[from], hull[to], color(kVolume, 0.35f), 1);
         for (int k = 0; k < 3; ++k) line(corners[k], corners[(k + 1) % 3], color(kAdded, 0.9f), 2.5f);
     }
 

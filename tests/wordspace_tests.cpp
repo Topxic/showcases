@@ -1,8 +1,8 @@
 // Word Space without a window: the word file, the similarity search, the clustering, the merging of
 // close words, the formulas and the movement of the camera.
+#include "Arm.h"
 #include "Clusters.h"
 #include "Combine.h"
-#include "Hull.h"
 #include "Merging.h"
 #include "Motion.h"
 #include "WordSet.h"
@@ -214,46 +214,74 @@ void formulas(const WordSet& set) {
 
 void planes(const WordSet& set) {
     const std::array<int, 3> corners{set.find("cake"), set.find("coffee"), set.find("music")};
-    const std::vector<float> similarities = similaritiesToPlane(set, corners, set.size());
-    for (const int corner : corners) CHECK(std::abs(similarities[corner] - 1) < 1e-4f);
-
-    // The same with vectors: two directions at right angles span the plane.
-    const int n = set.dimensions();
-    auto from = [&](int word) { // the first corner
-        std::vector<float> v(n);
-        for (int d = 0; d < n; ++d) v[d] = set.vector(word)[d] - set.vector(corners[0])[d];
-        return v;
-    };
-    auto remove = [&](std::vector<float>& v, const std::vector<float>& direction) {
-        const float along = dot(v.data(), direction.data(), n);
-        for (int d = 0; d < n; ++d) v[d] -= along * direction[d];
-    };
-    std::vector<float> x = from(corners[1]), y = from(corners[2]);
-    normalize(x);
-    remove(y, x);
-    normalize(y);
-    for (const char* text : {"chocolate", "song", "jazz", "winter", "the"}) {
-        std::vector<float> v = from(set.find(text));
-        remove(v, x);
-        remove(v, y);
-        CHECK(std::abs(1 - dot(v.data(), v.data(), n) / 2 - similarities[set.find(text)]) < 1e-3f);
+    const std::vector<ToPlane> words = compareWithPlane(set, corners, set.size());
+    for (int k = 0; k < 3; ++k) {
+        const ToPlane& w = words[corners[k]];
+        CHECK(std::abs(w.similarity - 1) < 1e-4f && std::abs(w.weights[k] - 1) < 1e-3f);
     }
-    CHECK(similarities[set.find("chocolate")] > similarities[set.find("winter")] + 0.2f);
+
+    // The same distance, measured to the point that the weights give. No other point is closer.
+    const int n = set.dimensions();
+    auto distance = [&](int word, glm::vec3 weights) {
+        float squared = 0;
+        for (int d = 0; d < n; ++d) {
+            float v = set.vector(word)[d];
+            for (int k = 0; k < 3; ++k) v -= weights[k] * set.vector(corners[k])[d];
+            squared += v * v;
+        }
+        return squared;
+    };
+    for (const char* text : {"chocolate", "song", "jazz", "winter", "the"}) {
+        const int word = set.find(text);
+        const ToPlane& w = words[word];
+        const float squared = distance(word, w.weights);
+        CHECK(std::abs(w.weights.x + w.weights.y + w.weights.z - 1) < 1e-4f);
+        CHECK(std::abs(1 - squared / 2 - w.similarity) < 1e-3f);
+        for (const glm::vec3 step : {glm::vec3(0.1f, -0.1f, 0), glm::vec3(0, 0.1f, -0.1f), glm::vec3(-0.1f, 0, 0.1f)})
+            CHECK(distance(word, w.weights + step) > squared && distance(word, w.weights - step) > squared);
+    }
+    CHECK(words[set.find("chocolate")].similarity > words[set.find("winter")].similarity + 0.2f);
 }
 
-void hulls() {
-    std::vector<glm::vec3> points{{0.5f, 0.5f, 0.5f}, {0.2f, 0.4f, 0.7f}}; // inside
-    CHECK(convexHull(points).empty());
-    for (const glm::vec3 p : {glm::vec3(0, 0, 0), glm::vec3(3, 0, 0), glm::vec3(0, 3, 0), glm::vec3(0, 0, 3)})
-        points.push_back(p);
-    const auto faces = convexHull(points);
-    CHECK(faces.size() == 4);
-    for (const auto& [a, b, c] : faces) {
-        CHECK(a > 1 && b > 1 && c > 1);
-        const glm::vec3 normal = glm::cross(points[b] - points[a], points[c] - points[a]);
-        CHECK(glm::dot(points[0] - points[a], normal) < 0); // away from the inside
+/// Whether a point is between the rings of an arm.
+bool isInside(const Arm& arm, glm::vec3 from, glm::vec3 to, glm::vec3 point) {
+    const float t = glm::dot(point - from, to - from) / glm::dot(to - from, to - from) * Arm::kRings;
+    if (t < 0 || t > Arm::kRings) return false;
+    const int ring = std::min(int(t), Arm::kRings - 1);
+    // Every ring goes around the middle of the arm, and so does its cut through the point. Inside is where
+    // the same side of all edges is.
+    const glm::vec3 axis = glm::normalize(to - from);
+    auto corner = [&](int side) {
+        side %= Arm::kSides;
+        return glm::mix(arm.rings[ring][side], arm.rings[ring + 1][side], t - float(ring));
+    };
+    const glm::vec3 middle = from + (to - from) * (t / Arm::kRings);
+    for (int s = 0; s < Arm::kSides; ++s) { // the triangles from the middle to each edge
+        const glm::vec3 a = corner(s), b = corner(s + 1);
+        const float u = glm::dot(glm::cross(a - middle, point - middle), axis);
+        const float v = glm::dot(glm::cross(b - a, point - a), axis);
+        const float w = glm::dot(glm::cross(middle - b, point - b), axis);
+        if (u >= 0 && v >= 0 && w >= 0) return true;
     }
-    CHECK(convexHull({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}).empty());
+    return false;
+}
+
+void arms(const WordSet& set) {
+    const glm::vec3 from = (set.mainDirections(set.find("cake")) + set.mainDirections(set.find("music"))) / 2.f;
+    for (const char* text : {"chocolate", "songs", "espresso", "the"}) {
+        const int word = set.find(text);
+        const glm::vec3 to = set.mainDirections(word);
+        std::vector<glm::vec3> others;
+        for (int i = 0; i < set.size(); ++i)
+            if (i != word) others.push_back(set.mainDirections(i));
+        const Arm arm = Arm::make(from, to, others), whole = Arm::make(from, to, {});
+        auto inside = [&](const Arm& a) {
+            return std::count_if(others.begin(), others.end(), [&](glm::vec3 p) { return isInside(a, from, to, p); });
+        };
+        CHECK(inside(whole) > 10); // so there is something to leave out
+        CHECK(inside(arm) == 0);
+        CHECK(isInside(arm, from, to, glm::mix(from, to, 0.999f)));
+    }
 }
 } // namespace
 
@@ -266,7 +294,7 @@ int main() {
     motion();
     formulas(set);
     planes(set);
-    hulls();
+    arms(set);
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }
