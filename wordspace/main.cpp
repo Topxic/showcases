@@ -257,7 +257,9 @@ private:
         if (factor != 1) {
             const float wanted = std::clamp(distance * factor, kNearest, 1.6f * kOverview);
             const float f = wanted / distance;
-            if (f < 1) {
+            if (selected_ >= 0) { // stays in the middle, see below
+                eye = center + (eye - center) * f;
+            } else if (f < 1) {
                 const glm::vec3 pivot = zoomPivot(center);
                 center = pivot + (center - pivot) * f;
                 eye = pivot + (eye - pivot) * f;
@@ -279,6 +281,10 @@ private:
             if (glm::distance(center, flight_->center) < 0.002f * distance &&
                 std::abs(distance - flight_->distance) < 0.002f * distance)
                 flight_.reset();
+        } else if (selected_ >= 0) { // the camera turns and zooms around the selected word
+            const glm::vec3 shift = (target(selected_) - center) * (1 - std::exp(-5 * dt));
+            center += shift;
+            eye += shift;
         }
         camera_.setEye(eye);
         orbit_.setCenter(center);
@@ -438,7 +444,6 @@ private:
         draw.PushClipRect(min, {min.x + size.x, min.y + size.y}, true);
         drawLinks(draw);
         boxes_.clear();
-        if (selected_ < 0 && colorClusters_ && clusters_.iterations() > 0) drawClusterNames(draw, matrix);
         drawLabels(draw);
         drawAxes(draw);
         draw.PopClipRect();
@@ -467,36 +472,12 @@ private:
         });
     }
 
-    std::string clusterName(int c, int words) const {
+    std::string clusterName(int c) const {
+        int words = 3;
         std::string name;
         for (const int w : clusters_[c].typical)
             if (words-- > 0) name += (name.empty() ? "" : ", ") + words_.text(w);
         return name.empty() ? "empty" : name;
-    }
-
-    /// In the overview only: closer, the words speak for themselves.
-    void drawClusterNames(ImDrawList& draw, const glm::mat4& matrix) {
-        const float distance = glm::distance(camera_.eye(), camera_.center());
-        const float alpha = std::clamp((distance - 0.45f * kOverview) / (0.2f * kOverview), 0.f, 1.f);
-        if (alpha <= 0 || mainDirections_) return;
-        const float font = ImGui::GetFontSize();
-        for (int c = 0; c < clusters_.count(); ++c) {
-            if (clusters_[c].count == 0 || (only_ >= 0 && only_ != c)) continue;
-            const Projected p = project(matrix, clusters_[c].middle);
-            if (!p.inside) continue;
-            const std::string name = clusterName(c, 2);
-            const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(font, 1e6f, 0, name.c_str());
-            const glm::vec2 half(text.x / 2 + 16, text.y / 2 + 4);
-            const Box box{p.at - half, p.at + half, -1};
-            if (!isFree(box)) continue;
-            boxes_.push_back(box);
-            const glm::vec3 hue = kHues[clusters_[c].hue];
-            draw.AddRectFilled({box.min.x, box.min.y}, {box.max.x, box.max.y}, color(kBackground, 0.45f * alpha), 6);
-            draw.AddRect({box.min.x, box.min.y}, {box.max.x, box.max.y}, color(hue, 0.8f * alpha), 6);
-            draw.AddCircleFilled({box.min.x + 11, p.at.y}, 4, color(hue, alpha));
-            draw.AddText(ImGui::GetFont(), font, {box.min.x + 20, p.at.y - text.y / 2},
-                         IM_COL32(255, 255, 255, int(255 * alpha)), name.c_str());
-        }
     }
 
     /// Labels for the words that matter most in this view, as far as there is room. They fade in and
@@ -615,7 +596,7 @@ private:
             if (selected_ >= 0 && hovered_ != selected_)
                 ImGui::TextDisabled("%.2f similar to %s", similarities_[hovered_], words_.text(selected_).c_str());
             if (const int c = clusters_.of(hovered_); c >= 0 && clusters_.iterations() > 0)
-                ImGui::TextDisabled("Cluster: %s", clusterName(c, 3).c_str());
+                ImGui::TextDisabled("Cluster: %s", clusterName(c).c_str());
             ImGui::EndTooltip();
         }
     }
@@ -686,7 +667,7 @@ private:
                 }
                 ImDrawList& draw = *ImGui::GetWindowDrawList();
                 draw.AddCircleFilled({from.x + 7, from.y + line / 2}, 5, color(kHues[clusters_[c].hue]));
-                draw.AddText({from.x + 18, from.y}, ImGui::GetColorU32(ImGuiCol_Text), clusterName(c, 3).c_str());
+                draw.AddText({from.x + 18, from.y}, ImGui::GetColorU32(ImGuiCol_Text), clusterName(c).c_str());
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%d words", clusters_[c].count);
                 ImGui::PopID();
             }

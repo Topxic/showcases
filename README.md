@@ -66,6 +66,7 @@ words is a point, and similar words are close together.
 - **Zoom:** words too close to tell apart on screen are merged into one orb, named after the most
   common of them (`wordspace/Merging.h`). The more words an orb holds, the brighter it glows, and it splits up on
   the way in, down to single words. Scrolling zooms in on the word or point under the pointer.
+  While a word is selected, the camera turns and zooms around it.
 - **Orientation:** a floor grid whose lines get finer on the way in, with the x axis in red and the
   y axis in green, and the directions of the axes in the corner.
 - **Camera:** turning and zooming have weight, so they start gently and glide to a stop
