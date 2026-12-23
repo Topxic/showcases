@@ -62,7 +62,7 @@ Parameters live in `<app>/config/*.json` (same format as the old projects, plus 
 ### Word Space
 
 `wordspace` shows which words are used in similar contexts. Each of the 20,000 most common English
-words is a point, and similar words are close together.
+words is a point, placed by the main directions of its embedding.
 
 - **Zoom:** words too close to tell apart on screen are merged into one orb, named after the most
   common of them (`wordspace/Merging.h`). The more words an orb holds, the brighter it glows, and it splits up on
@@ -76,14 +76,15 @@ words is a point, and similar words are close together.
   it and links the 12 nearest.
 - **Combine:** formulas of words make new points (`wordspace/Combine.h`), with suggestions while typing.
   `cake + chocolate` blends, `apple - fruit` takes a meaning away, `king - man + woman` is an analogy,
-  `2*cake + chocolate` counts double. The sum of the embeddings is compared with all words; as UMAP is
-  not a formula, the point is drawn among its most similar words. `cold > hot` finds a path of words in
+  `2*cake + chocolate` counts double. The sum of the embeddings is compared with all words. In the
+  PCA view the point is where the formula puts it; UMAP is not a formula, so there it is drawn among its most
+  similar words. `cold > hot` finds a path of words in
   small steps.
 - **Clusters:** spherical k-means (`wordspace/Clusters.h`) runs a few thousand words per frame, so it can be
   watched. It works on the embeddings, like the similarity; the 3D positions are only for display. A cluster is
   named after frequent words near its centre, and a click on it in the list shows it alone.
-- **Arrange by:** the UMAP layout keeps neighbours together. The PCA view shows the three
-  directions in which the embeddings differ most.
+- **Arrange by:** the PCA view, which is the default, shows the three directions in which the
+  embeddings differ most. The UMAP layout keeps neighbours together.
 
 A layout in three dimensions cannot keep every neighbour, so words that belong together can be apart;
 the lines of a selected word show where.
