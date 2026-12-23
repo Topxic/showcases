@@ -73,6 +73,11 @@ words is a point, and similar words are close together.
   (`wordspace/Motion.h`).
 - **Similar words:** a click compares the word with all others (cosine similarity), colours them by
   it and links the 12 nearest.
+- **Combine:** formulas of words make new points (`wordspace/Combine.h`), with suggestions while typing.
+  `cake + chocolate` blends, `apple - fruit` takes a meaning away, `king - man + woman` is an analogy,
+  `2*cake + chocolate` counts double. The sum of the embeddings is compared with all words; as UMAP is
+  not a formula, the point is drawn among its most similar words. `cold > hot` finds a path of words in
+  small steps.
 - **Clusters:** spherical k-means (`wordspace/Clusters.h`) runs a few thousand words per frame, so it can be
   watched. It works on the embeddings, like the similarity; the 3D positions are only for display. A cluster is
   named after frequent words near its centre, and a click on it in the list shows it alone.
@@ -127,7 +132,7 @@ tests below now guard the current output against changes.
 - **Shader checks** (`ctest -L shader`): every `.vert`, `.frag` and `.comp` of the five apps
   through SPIR-V to GLSL 430 (desktop) and, when Naga is found, to WGSL (web), so a shader that
   would only break the web build fails on the desktop.
-- **`wordspace_tests`**: the word file, the similarity search, the clustering, the merging and the camera
+- **`wordspace_tests`**: the word file, the similarity search, the clustering, the merging, the formulas and the camera
   movement, without a window.
 - **Render regression tests** (`ctest -L render`): each app runs headless with a fixed frame
   time and quality, and one frame of its scene viewport is compared with `tests/golden/<app>.png` (smoke2d
