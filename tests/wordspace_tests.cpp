@@ -2,6 +2,7 @@
 // close words, the formulas and the movement of the camera.
 #include "Clusters.h"
 #include "Combine.h"
+#include "Hull.h"
 #include "Merging.h"
 #include "Motion.h"
 #include "WordSet.h"
@@ -213,33 +214,46 @@ void formulas(const WordSet& set) {
 
 void planes(const WordSet& set) {
     const std::array<int, 3> corners{set.find("cake"), set.find("coffee"), set.find("music")};
-    const std::vector<ToPlane> words = compareWithPlane(set, corners, set.size());
-    for (int k = 0; k < 3; ++k) {
-        const ToPlane& w = words[corners[k]];
-        CHECK(std::abs(w.similarity - 1) < 1e-4f && std::abs(w.weights[k] - 1) < 1e-3f);
-    }
+    const std::vector<float> similarities = similaritiesToPlane(set, corners, set.size());
+    for (const int corner : corners) CHECK(std::abs(similarities[corner] - 1) < 1e-4f);
 
-    // The same distance, measured to the point that the weights give. No other point is closer.
+    // The same with vectors: two directions at right angles span the plane.
     const int n = set.dimensions();
-    auto distance = [&](int word, glm::vec3 weights) {
-        float squared = 0;
-        for (int d = 0; d < n; ++d) {
-            float v = set.vector(word)[d];
-            for (int k = 0; k < 3; ++k) v -= weights[k] * set.vector(corners[k])[d];
-            squared += v * v;
-        }
-        return squared;
+    auto from = [&](int word) { // the first corner
+        std::vector<float> v(n);
+        for (int d = 0; d < n; ++d) v[d] = set.vector(word)[d] - set.vector(corners[0])[d];
+        return v;
     };
+    auto remove = [&](std::vector<float>& v, const std::vector<float>& direction) {
+        const float along = dot(v.data(), direction.data(), n);
+        for (int d = 0; d < n; ++d) v[d] -= along * direction[d];
+    };
+    std::vector<float> x = from(corners[1]), y = from(corners[2]);
+    normalize(x);
+    remove(y, x);
+    normalize(y);
     for (const char* text : {"chocolate", "song", "jazz", "winter", "the"}) {
-        const int word = set.find(text);
-        const ToPlane& w = words[word];
-        const float squared = distance(word, w.weights);
-        CHECK(std::abs(w.weights.x + w.weights.y + w.weights.z - 1) < 1e-4f);
-        CHECK(std::abs(1 - squared / 2 - w.similarity) < 1e-3f);
-        for (const glm::vec3 step : {glm::vec3(0.1f, -0.1f, 0), glm::vec3(0, 0.1f, -0.1f), glm::vec3(-0.1f, 0, 0.1f)})
-            CHECK(distance(word, w.weights + step) > squared && distance(word, w.weights - step) > squared);
+        std::vector<float> v = from(set.find(text));
+        remove(v, x);
+        remove(v, y);
+        CHECK(std::abs(1 - dot(v.data(), v.data(), n) / 2 - similarities[set.find(text)]) < 1e-3f);
     }
-    CHECK(words[set.find("chocolate")].similarity > words[set.find("winter")].similarity + 0.2f);
+    CHECK(similarities[set.find("chocolate")] > similarities[set.find("winter")] + 0.2f);
+}
+
+void hulls() {
+    std::vector<glm::vec3> points{{0.5f, 0.5f, 0.5f}, {0.2f, 0.4f, 0.7f}}; // inside
+    CHECK(convexHull(points).empty());
+    for (const glm::vec3 p : {glm::vec3(0, 0, 0), glm::vec3(3, 0, 0), glm::vec3(0, 3, 0), glm::vec3(0, 0, 3)})
+        points.push_back(p);
+    const auto faces = convexHull(points);
+    CHECK(faces.size() == 4);
+    for (const auto& [a, b, c] : faces) {
+        CHECK(a > 1 && b > 1 && c > 1);
+        const glm::vec3 normal = glm::cross(points[b] - points[a], points[c] - points[a]);
+        CHECK(glm::dot(points[0] - points[a], normal) < 0); // away from the inside
+    }
+    CHECK(convexHull({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}).empty());
 }
 } // namespace
 
@@ -252,6 +266,7 @@ int main() {
     motion();
     formulas(set);
     planes(set);
+    hulls();
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }
