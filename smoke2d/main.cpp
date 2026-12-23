@@ -9,6 +9,8 @@
 #include "plr/shader/ReloadablePipeline.h"
 #include "plr/ui/Gui.h"
 
+#include <imgui.h>
+
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -100,7 +102,10 @@ public:
         showcase::performancePanel(dt_, quality_);
         ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 430});
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
-        if (size.x > 0 && size.y > 0) pendingViewport_ = quality_.renderSize(size);
+        if (size.x > 0 && size.y > 0) {
+            pendingViewport_ = quality_.renderSize(size);
+            placePicture(size);
+        }
     }
 
     void onUpdate(float dt, const platform::InputState&) override {
@@ -186,6 +191,20 @@ public:
     }
 
 private:
+    /// The grid is wide. On a phone held upright it stands upright too, with the smoke rising from the
+    /// bottom. There it also keeps its shape, and it does not turn when the open settings leave a
+    /// scene of another shape.
+    void placePicture(glm::vec2 scene) {
+        const bool compact = ui::compact();
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        upright_ = compact ? screen.y > screen.x : scene.y > scene.x;
+        pictureSize_ = glm::vec2(1);
+        if (!compact) return;
+        const float grid = upright_ ? float(res_.y) / res_.x : float(res_.x) / res_.y;
+        const float ratio = scene.x / scene.y / grid;
+        pictureSize_ = ratio > 1 ? glm::vec2(1 / ratio, 1) : glm::vec2(1, ratio);
+    }
+
     /// Without compute shaders and storage buffers (WebGL 2): see FragmentSolver.h.
     void initFragmentSolver(const std::string& shaders) {
         fragmentSolver_ = std::make_unique<FragmentSolver>(*device_, shaders);
@@ -292,7 +311,10 @@ private:
 
     void writeUniforms() {
         std::vector<std::byte> block(paramsBlock_.size);
-        for (const auto& problem : properties_.writeToBlock(paramsBlock_, block)) warnOnce(problem);
+        core::PropertySystem sent = properties_; // with what is not a setting
+        sent.add({"upright", upright_, upright_, {}, {}});
+        sent.add({"pictureSize", pictureSize_, pictureSize_, {}, {}});
+        for (const auto& problem : sent.writeToBlock(paramsBlock_, block)) warnOnce(problem);
         device_->writeBuffer(*paramsBuffer_, 0, block);
         if (properties_.get<bool>("reset")) properties_.set<bool>("reset", false); // button
     }
@@ -336,6 +358,8 @@ private:
     std::unique_ptr<rhi::Texture> color_;
     std::vector<std::unique_ptr<rhi::Texture>> retired_;
     glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
+    bool upright_ = false;
+    glm::vec2 pictureSize_{1};
     float dt_ = 0;
     std::string lastWarning_;
 };

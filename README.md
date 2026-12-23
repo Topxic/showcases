@@ -55,6 +55,7 @@ the showcases and engine commits it was built from; the portfolio site shows the
 
 Controls: right mouse drag orbits, scroll zooms, `F2` switches orbit/free-fly (WASD + Space/Ctrl).
 On a phone one finger orbits, two fingers zoom, and all panels are behind the "Settings" button.
+While they are open, the scene moves into the space above or beside them.
 Parameters live in `<app>/config/*.json` (same format as the old projects, plus an optional readable
 `label` and `advanced: true` for settings that are folded away).
 
