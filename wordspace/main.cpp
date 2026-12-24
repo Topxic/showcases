@@ -989,12 +989,7 @@ private:
 
         suggestions();
         if (formula_.empty() && combined_.empty()) {
-            ImGui::TextWrapped("+ blends words, - takes a meaning away, 2* counts double, > finds a path, and three words with "
-                               "commas make a plane. Try:");
-            ui::Flow row;
-            for (const char* example : {"cake + chocolate", "king - man + woman", "apple - fruit", "paris > tokyo",
-                                        "cake, coffee, music"})
-                if (row.button(example)) formula_ = example, combine();
+            examples();
         }
 
         if (combined_.empty()) return;
@@ -1008,6 +1003,7 @@ private:
             if (on) ImGui::PopStyleColor();
         }
         if (chosen >= 0) return choose(chosen), void(formula_ = combined_[chosen].text);
+        if (ImGui::CollapsingHeader("Examples") && examples()) return;
         if (chosen_ < 0) return;
 
         const Formula::Kind kind = combined_[chosen_].formula.kind;
@@ -1023,6 +1019,23 @@ private:
         }
         if (ImGui::Button(path ? "Remove this path" : plane ? "Remove this plane" : "Remove this point")) remove(chosen_);
         else if (clicked >= 0) select(clicked), openTab_ = Tab::Similar;
+    }
+
+    /// Formulas to try, as far as their words are shown. Returns whether one was clicked.
+    bool examples() {
+        const char* clicked = nullptr;
+        for (const Examples& group : kExamples) {
+            ImGui::TextWrapped("%s", group.title);
+            ui::Flow row;
+            for (const char* text : group.formulas) {
+                const std::vector<Formula::Term> terms = Formula::parse(words_, text).terms;
+                if (std::all_of(terms.begin(), terms.end(), [&](const auto& t) { return t.word < shownWords(); }) &&
+                    row.button(text))
+                    clicked = text;
+            }
+        }
+        if (clicked) formula_ = clicked, combine();
+        return clicked;
     }
 
     /// Words that begin like the one being written, or else what can follow it.

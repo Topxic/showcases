@@ -79,7 +79,7 @@ words is a point, placed by the main directions of its embedding.
   `2*cake + chocolate` counts double. The sum of the embeddings is compared with all words. In the
   PCA view the point is where the formula puts it; UMAP is not a formula, so there it is drawn among its most
   similar words. `cold > hot` finds a path of words in
-  small steps.
+  small steps. The tab offers examples of every kind (`kExamples`).
 - **Plane:** `cake, coffee, music` defines a plane through three words in the space of the embeddings and finds the
   20 words closest to it there. The numbers are on the scale of the similarity: 1 is on the plane. In 3D it is a
   volume with an arm to each of these words (`wordspace/Arm.h`). Other words that only the projection to 3D
