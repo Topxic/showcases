@@ -1,6 +1,7 @@
 // Word Space without a window: the word file, the similarity search, the clustering, the merging of
 // close words, the formulas and the movement of the camera.
 #include "Arm.h"
+#include "PlaneVolume.h"
 #include "Clusters.h"
 #include "Combine.h"
 #include "Merging.h"
@@ -313,6 +314,49 @@ void arms(const WordSet& set) {
         CHECK(isInside(arm, from, to, glm::mix(from, to, 0.999f)));
     }
 }
+
+/// A volume that has grown and shrunk is like one that was made at that size.
+void planeVolume(const WordSet& set) {
+    const std::vector<int> corners{set.find("cake"), set.find("coffee"), set.find("music")};
+    std::vector<float> similarities(set.size());
+    const std::vector<ToPlane> all = compareWithPlane(set, {corners[0], corners[1], corners[2]}, set.size());
+    for (int w = 0; w < set.size(); ++w) similarities[w] = all[w].similarity;
+    for (const int w : corners) similarities[w] = -1;
+    std::vector<PlaneVolume::Goal> goals;
+    for (const int w : nearest(similarities, -1, 100))
+        goals.push_back({w, {set.position(corners[0]), set.mainDirections(corners[0])}, {set.position(w), set.mainDirections(w)}});
+
+    auto settle = [&](PlaneVolume& v) {
+        for (int i = 0; i < 100; ++i) v.update(set, 0.1f);
+    };
+    auto visible = [](const PlaneVolume& v) {
+        return std::count_if(v.branches().begin(), v.branches().end(), [](const auto& b) { return b.visible; });
+    };
+    PlaneVolume volume(goals, corners, set.size());
+    volume.reach(20);
+    volume.update(set, 0.016f);
+    CHECK(visible(volume) == 10); // the rest follows, a few at a time
+    const auto& first = volume.branches()[0];
+    CHECK(glm::distance(first.shown[1].rings[Arm::kRings][0], first.goal.from[1]) <
+          0.2f * glm::distance(first.goal.to[1], first.goal.from[1])); // it grows
+    settle(volume);
+    for (const int n : {100, 35, 36, 1, 20}) {
+        volume.reach(n);
+        settle(volume);
+        CHECK(visible(volume) == n);
+        PlaneVolume fresh(goals, corners, set.size());
+        fresh.reach(n);
+        settle(fresh);
+        float difference = 0;
+        for (int i = 0; i < n; ++i)
+            for (int k = 0; k < 2; ++k)
+                for (int r = 0; r <= Arm::kRings; ++r)
+                    for (int s = 0; s < Arm::kSides; ++s)
+                        difference = std::max(difference, glm::distance(volume.branches()[i].shown[k].rings[r][s],
+                                                                        fresh.branches()[i].shown[k].rings[r][s]));
+        CHECK(difference < 1e-3f);
+    }
+}
 } // namespace
 
 int main() {
@@ -325,6 +369,7 @@ int main() {
     formulas(set);
     planes(set);
     arms(set);
+    planeVolume(set);
     std::printf("%s\n", failures ? "failed" : "all passed");
     return failures ? 1 : 0;
 }
