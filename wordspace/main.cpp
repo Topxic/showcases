@@ -322,6 +322,8 @@ private:
         note_.clear();
         formulaError_ = c.formula.error;
         if (!formulaError_.empty()) {
+            // Behind a last word the signs that can follow are offered.
+            if (c.formula.errorAt == formula_.size() && lastIsKnown()) formula_ += ' ', ++c.formula.errorAt;
             cursor_ = c.formula.errorAt;
             typeAt_ = cursor_; // go on typing where the mistake is
             return;
@@ -333,7 +335,7 @@ private:
             const int count = std::min((rarest / 1000 + 1) * 1000, words_.size());
             properties_.set<int>("wordCount", count);
             applyWordCount();
-            note_ = "Now showing " + std::to_string(count) + " words, to include \"" + words_.text(rarest) + "\"";
+            note_ = "Now showing " + std::to_string(count) + " words, to include " + words_.text(rarest);
         }
         c.text = c.formula.text(words_);
         formulaError_ = calculate(c);
@@ -997,7 +999,8 @@ private:
         const float button = ui::Flow::buttonWidth("Show");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x);
         const ui::TextFieldResult field =
-            ui::textField("##formula", "Type a word, like king", formula_, std::exchange(typeAt_, std::nullopt));
+            ui::textField("##formula", "Type a word, like king", formula_, std::exchange(typeAt_, std::nullopt),
+                          /*completes=*/canComplete_);
         if (field.active) cursor_ = field.cursor;
         if (field.changed) formulaError_.clear(), note_.clear();
         ImGui::SameLine();
@@ -1009,12 +1012,13 @@ private:
         }
         if (!note_.empty()) ImGui::TextWrapped("%s", note_.c_str());
 
-        suggestions();
+        suggestions(field.completed);
         if (formula_.empty() && combined_.empty()) {
             examples();
         }
         if (combined_.empty()) return;
-        if (chosen_ >= 0 && result()) return;
+        // While another formula is written, the last result would be in the way.
+        if (chosen_ >= 0 && (formula_.empty() || formula_ == combined_[chosen_].text) && result()) return;
 
         ImGui::SeparatorText("Your points");
         int chosen = -1, removed = -1;
@@ -1031,16 +1035,16 @@ private:
             if (on) ImGui::PopStyleColor();
             ImGui::PopID();
         }
+        // Before anything changes, everything is drawn, or the panel would scroll.
+        if (ImGui::CollapsingHeader("Examples") && examples()) return;
         if (removed >= 0) {
             if (formula_ == combined_[removed].text) formula_.clear();
-            return remove(removed);
-        }
-        if (chosen >= 0) {
+            remove(removed);
+        } else if (chosen >= 0) {
             formula_ = combined_[chosen].text;
             formulaError_.clear(), note_.clear();
-            return choose(chosen);
+            choose(chosen);
         }
-        if (ImGui::CollapsingHeader("Examples")) examples();
     }
 
     /// The words that the chosen point, path or plane leads to. Returns whether one was clicked.
@@ -1061,8 +1065,8 @@ private:
         return true;
     }
 
-    /// Formulas to try, as far as their words are shown.
-    void examples() {
+    /// Formulas to try, as far as their words are shown. Returns whether one was clicked.
+    bool examples() {
         const char* clicked = nullptr;
         for (const Examples& group : kExamples) {
             ImGui::TextWrapped("%s", group.title);
@@ -1075,29 +1079,39 @@ private:
             }
         }
         if (clicked) formula_ = clicked, combine();
+        return clicked;
     }
 
     /// Words that begin like the one at the cursor, or are spelled almost like it, or else the signs that
-    /// can follow.
-    void suggestions() {
+    /// can follow. `complete` takes the first word.
+    void suggestions(bool complete) {
+        canComplete_ = false;
         if (chosen_ >= 0 && formula_ == combined_[chosen_].text) return; // already shown
         cursor_ = std::min(cursor_, formula_.size());
         const WordAt at = wordAt(formula_, cursor_);
         const size_t end = formula_.find_last_not_of(' ');
         ui::Flow row;
         if (at.from < at.to) {
-            const std::string typed = formula_.substr(at.from, cursor_ - at.from);
+            const std::string typed = formula_.substr(at.from, (cursor_ > at.from ? cursor_ : at.to) - at.from);
             if (typed != suggestedFor_) {
                 suggestedFor_ = typed;
                 suggested_ = suggest(words_, typed, 8);
-                if ((misspelled_ = suggested_.empty())) suggested_ = correct(words_, typed, 5);
+                misspelled_ = suggested_.empty();
+                if (misspelled_ || (suggested_.size() < 3 && words_.text(suggested_[0]) != Formula::lower(typed)))
+                    for (const int w : correct(words_, typed, 5))
+                        if (suggested_.size() < 8 && std::find(suggested_.begin(), suggested_.end(), w) == suggested_.end())
+                            suggested_.push_back(w);
             }
+            canComplete_ = !suggested_.empty();
+            if (suggested_.empty() && typed.size() > 2) ImGui::TextDisabled("No word like this. Try another one.");
             if (misspelled_ && !suggested_.empty()) ImGui::TextUnformatted("Did you mean");
             for (const int w : suggested_)
-                if (row.button(words_.text(w).c_str())) {
+                if (row.button(words_.text(w).c_str()) || complete) {
                     const bool last = formula_.find_first_not_of(' ', at.to) == std::string::npos;
                     formula_.replace(at.from, last ? std::string::npos : at.to - at.from, words_.text(w) + (last ? " " : ""));
                     goOnAt(at.from + words_.text(w).size() + last);
+                    // After Tab the field is still active, and has a copy of the text.
+                    if (complete) ui::typeText(formula_, cursor_), typeAt_.reset();
                     return;
                 }
         } else if (end != std::string::npos && cursor_ > end && Formula::isLetter(formula_[end])) {
@@ -1109,6 +1123,11 @@ private:
                     return;
                 }
         }
+    }
+
+    bool lastIsKnown() const {
+        const WordAt at = wordAt(formula_, formula_.size());
+        return at.from < at.to && words_.find(Formula::lower(formula_.substr(at.from))) >= 0;
     }
 
     /// Back to the text field after a button has changed the formula.
@@ -1190,7 +1209,7 @@ private:
     std::optional<size_t> typeAt_; // go back to the text field, with the cursor there
     std::string suggestedFor_;     // what suggested_ and misspelled_ belong to
     std::vector<int> suggested_;
-    bool misspelled_ = false;
+    bool misspelled_ = false, canComplete_ = false;
     Tab openTab_ = Tab::None;
 
     struct Flight {

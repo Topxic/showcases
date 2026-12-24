@@ -200,7 +200,8 @@ void formulas(const WordSet& set) {
     };
     CHECK(word("cake + choc", 11) == "choc");
     CHECK(word("cake + choc", 2) == "cake");
-    CHECK(word("cake + choc", 7).empty());
+    CHECK(word("cake + choc", 7) == "choc");
+    CHECK(word("cake + choc", 5).empty());
     CHECK(word("cake + ", 7).empty());
     CHECK(nextSigns("cake ") == "+->,");
     CHECK(nextSigns("cake + tea ") == "+-");

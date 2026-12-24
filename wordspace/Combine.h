@@ -168,14 +168,13 @@ inline const std::array<Examples, 3> kExamples{{
       "gold, silver, bronze"}},     // sterling, platinum, medal
 }};
 
-/// The word that `cursor` is in or right behind, which is being typed. Empty behind a space or a sign.
+/// The word that `cursor` is in or next to, which is being typed. Empty between spaces and signs.
 struct WordAt {
     size_t from, to;
 };
 inline WordAt wordAt(std::string_view text, size_t cursor) {
     size_t from = std::min(cursor, text.size()), to = from;
     while (from > 0 && Formula::isLetter(text[from - 1])) --from;
-    if (from == to) return {from, from};
     while (to < text.size() && Formula::isLetter(text[to])) ++to;
     return {from, to};
 }

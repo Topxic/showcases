@@ -75,6 +75,8 @@ words is a point, placed by the main directions of its embedding.
 - **Similar words:** a click compares the word with all others (cosine similarity), colours them by
   it and links the 12 nearest.
 - **Combine:** formulas of words make new points (`wordspace/Combine.h`), with suggestions while typing.
+  They follow the cursor and correct typos (`correct`); Tab takes the first one. A mistake keeps the text field
+  active at the right place, and words that are not shown yet come into view.
   `cake + chocolate` blends, `apple - fruit` takes a meaning away, `king - man + woman` is an analogy,
   `2*cake + chocolate` counts double. The sum of the embeddings is compared with all words. In the
   PCA view the point is where the formula puts it; UMAP is not a formula, so there it is drawn among its most
