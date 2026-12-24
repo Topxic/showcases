@@ -83,7 +83,8 @@ words is a point, placed by the main directions of its embedding.
   similar words. `cold > hot` finds a path of words in
   small steps. The tab offers examples of every kind (`kExamples`).
 - **Plane:** `cake, coffee, music` defines a plane through three words in the space of the embeddings and finds the
-  20 words closest to it there. The numbers are on the scale of the similarity: 1 is on the plane. In 3D it is a
+  20 words closest to it there. A slider reaches out to up to 100, and the volume grows with it
+  (`wordspace/PlaneVolume.h`). The numbers are on the scale of the similarity: 1 is on the plane. In 3D it is a
   volume with an arm to each of these words (`wordspace/Arm.h`). Other words that only the projection to 3D
   brings near are left out by dents. Its outline has no further meaning.
 - **Clusters:** spherical k-means (`wordspace/Clusters.h`) runs a few thousand words per frame, so it can be

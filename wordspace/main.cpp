@@ -6,6 +6,7 @@
 #include "Arm.h"
 #include "Clusters.h"
 #include "Combine.h"
+#include "PlaneVolume.h"
 #include "Merging.h"
 #include "Motion.h"
 #include "Panels.h"
@@ -39,7 +40,7 @@ constexpr glm::vec3 kUnassigned{0.55f, 0.57f, 0.6f};
 constexpr float kOverview = 14.f, kNearest = 0.25f; // camera distance
 /// How much further away than the middle of the picture words are at their darkest.
 float fogDepth(float middle) { return std::max(middle, 6.f); }
-constexpr int kNeighbours = 12, kNearPlane = 20;
+constexpr int kNeighbours = 12, kNearPlane = 20, kMostNearPlane = 100;
 constexpr int kMostCombined = 12; // points of the user, the oldest go first
 constexpr int kWordsPerFrame = 2500; // of k-means: an iteration takes a few frames and can be followed
 
@@ -246,7 +247,9 @@ private:
         std::vector<int> neighbours;     // without `words`; none for a path
         std::array<glm::vec3, 2> places; // by mainDirections_
         glm::vec3 position{0};           // on its way there
-        std::vector<std::array<Arm, 2>> arms; // of a plane, to each neighbour; by mainDirections_
+        std::vector<int> ranked;              // for a plane: the closest words, of which neighbours are the first
+        std::optional<float> reach;           // the lowest similarity of its neighbours, if the user has set it
+        PlaneVolume volume;                   // of a plane, to its neighbours
         float arrangement = 0;                // between the two, on its way to mainDirections_
 
         bool isPoint() const { return formula.kind == Formula::Kind::Sum; }
@@ -284,22 +287,20 @@ private:
             for (int i = 0; i < count; ++i) c.similarities[i] = all[i].similarity;
             std::vector<float> others = c.similarities;
             for (const int w : c.words) others[w] = -1;
-            c.neighbours = nearest(others, -1, kNearPlane);
-            for (const int w : c.neighbours) others[w] = -1;
-            c.arms.assign(c.neighbours.size(), {});
-            for (int k = 0; k < 2; ++k) {
-                std::vector<glm::vec3> outside;
-                for (int i = 0; i < count; ++i)
-                    if (others[i] != -1) outside.push_back(place(i, k));
-                for (size_t i = 0; i < c.neighbours.size(); ++i) {
-                    // From the point of the triangle that is about the closest in the space of the embeddings.
-                    glm::vec3 weights = glm::max(all[c.neighbours[i]].weights, 0.f);
-                    weights /= weights.x + weights.y + weights.z;
-                    const glm::vec3 from = weights.x * place(c.words[0], k) + weights.y * place(c.words[1], k) +
-                                           weights.z * place(c.words[2], k);
-                    c.arms[i][k] = Arm::make(from, place(c.neighbours[i], k), outside);
-                }
+            c.ranked = nearest(others, -1, kMostNearPlane);
+            std::vector<PlaneVolume::Goal> goals;
+            for (const int w : c.ranked) {
+                // From the point of the triangle that is about the closest in the space of the embeddings.
+                glm::vec3 weights = glm::max(all[w].weights, 0.f);
+                weights /= weights.x + weights.y + weights.z;
+                PlaneVolume::Goal goal{w, {}, {place(w, 0), place(w, 1)}};
+                for (int k = 0; k < 2; ++k)
+                    goal.from[k] = weights.x * place(c.words[0], k) + weights.y * place(c.words[1], k) +
+                                   weights.z * place(c.words[2], k);
+                goals.push_back(goal);
             }
+            c.volume = PlaneVolume(goals, c.words, count);
+            reachOut(c, c.reach);
             for (int k = 0; k < 2; ++k)
                 c.places[k] = (place(c.words[0], k) + place(c.words[1], k) + place(c.words[2], k)) / 3.f;
             return {};
@@ -313,6 +314,16 @@ private:
         c.neighbours = nearest(others, -1, kNeighbours);
         c.places = {placeAmong(words_, c.neighbours, c.similarities), WordSet::mainDirections(point.data())};
         return {};
+    }
+
+    /// Which words count as close to a plane: all with this similarity to it, or else the closest few.
+    void reachOut(Combined& plane, std::optional<float> similarity) const {
+        plane.reach = similarity;
+        size_t n = std::min<size_t>(kNearPlane, plane.ranked.size());
+        if (similarity)
+            for (n = 1; n < plane.ranked.size() && plane.similarities[plane.ranked[n]] >= *similarity;) ++n;
+        plane.neighbours.assign(plane.ranked.begin(), plane.ranked.begin() + n);
+        plane.volume.reach(int(n));
     }
 
     /// Makes a point, path or plane of what the user wrote, or says what is wrong with it.
@@ -523,6 +534,7 @@ private:
     /// Splits and merges the orbs for the current distance, and moves everything smoothly to where
     /// it should be.
     void updateWords(float dt) {
+        if (chosen_ >= 0 && combined_[chosen_].formula.kind == Formula::Kind::Plane) combined_[chosen_].volume.update(words_, dt);
         const float fast = 1 - std::exp(-10 * dt), t = 1 - std::exp(-7 * dt);
         const float focal = focalLength(), mergeBelow = properties_.get<float>("mergeDistance");
         const int n = clusters_.words();
@@ -726,23 +738,52 @@ private:
 
         const ImDrawListFlags flags = draw.Flags;
         draw.Flags &= ~ImDrawListFlags_AntiAliasedFill; // it would leave seams between the faces
-        for (const auto& arms : plane.arms) {
-            auto at = [&](int ring, int side) {
-                side %= Arm::kSides;
-                return glm::mix(arms[0].rings[ring][side], arms[1].rings[ring][side], plane.arrangement);
+        // Like glass, denser where it is seen from the side. That shows the shape. Many arms lie on top of
+        // each other, so then each is thinner.
+        const float glass = std::min(std::sqrt(float(kNearPlane) / float(std::max<size_t>(plane.neighbours.size(), 1))), 1.f);
+        constexpr int kCorners = (Arm::kRings + 1) * Arm::kSides, kFaces = Arm::kRings * Arm::kSides;
+        for (const PlaneVolume::Branch& branch : plane.volume.branches()) {
+            if (!branch.visible) continue;
+            std::array<glm::vec3, kCorners> corner;
+            std::array<ImVec2, kCorners> at;
+            std::array<ImU32, kCorners> ink;
+            bool behind = false; // a part of it is behind the camera
+            for (int i = 0; i < kCorners; ++i) {
+                const int r = i / Arm::kSides, s = i % Arm::kSides;
+                corner[i] = glm::mix(branch.shown[0].rings[r][s], branch.shown[1].rings[r][s], plane.arrangement);
+                const glm::vec4 p = matrix * glm::vec4(corner[i], 1);
+                behind |= p.w <= camera_.nearPlane();
+                at[i] = {sceneMin_.x + sceneSize_.x * (0.5f + 0.5f * p.x / p.w), sceneMin_.y + sceneSize_.y * (0.5f - 0.5f * p.y / p.w)};
+            }
+            for (int i = 0; i < kCorners; ++i) {
+                const int r = i / Arm::kSides, s = i % Arm::kSides;
+                auto next = [&](int ring, int side) { return corner[ring * Arm::kSides + (side + Arm::kSides) % Arm::kSides]; };
+                const glm::vec3 across = glm::cross(next(std::min(r + 1, Arm::kRings), s) - next(std::max(r - 1, 0), s),
+                                                    next(r, s + 1) - next(r, s - 1));
+                const float size = glm::length(across);
+                const float facing = size < 1e-9f ? 1.f : std::abs(glm::dot(across / size, glm::normalize(camera_.eye() - corner[i])));
+                ink[i] = color(kVolume, glass * (0.04f + 0.16f * (1 - facing)));
+            }
+            auto face = [](int i) {
+                const int r = i / Arm::kSides, s = i % Arm::kSides, t = (s + 1) % Arm::kSides, n = Arm::kSides;
+                return std::array{r * n + s, r * n + t, (r + 1) * n + t, (r + 1) * n + s};
             };
-            for (int r = 0; r < Arm::kRings; ++r)
-                for (int s = 0; s < Arm::kSides; ++s) {
-                    const glm::vec3 a = at(r, s), b = at(r, s + 1), c = at(r + 1, s + 1), d = at(r + 1, s);
-                    const glm::vec3 across = glm::cross(c - a, d - b);
-                    const float size = glm::length(across);
-                    if (size < 1e-9f) continue;
-                    // Like glass, denser where it is seen from the side. That shows the shape.
-                    const float facing = std::abs(glm::dot(across / size, glm::normalize(camera_.eye() - a)));
-                    const std::vector<ImVec2> area = onScreen({a, b, c, d});
-                    if (area.size() >= 3)
-                        draw.AddConvexPolyFilled(area.data(), int(area.size()), color(kVolume, 0.04f + 0.16f * (1 - facing)));
+            if (behind) {
+                for (int i = 0; i < kFaces; ++i) {
+                    const auto [a, b, c, d] = face(i);
+                    const std::vector<ImVec2> area = onScreen({corner[a], corner[b], corner[c], corner[d]});
+                    if (area.size() >= 3) draw.AddConvexPolyFilled(area.data(), int(area.size()), ink[a]);
                 }
+                continue;
+            }
+            draw.PrimReserve(kFaces * 6, kCorners);
+            const unsigned first = draw._VtxCurrentIdx;
+            for (int i = 0; i < kFaces; ++i) {
+                const std::array<int, 4> f = face(i);
+                for (const int k : {0, 1, 2, 0, 2, 3}) draw.PrimWriteIdx(ImDrawIdx(first + unsigned(f[k])));
+            }
+            const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+            for (int i = 0; i < kCorners; ++i) draw.PrimWriteVtx(at[i], white, ink[i]);
         }
         const std::vector<ImVec2> middle = onScreen({corners[0], corners[1], corners[2]});
         if (middle.size() >= 3) draw.AddConvexPolyFilled(middle.data(), int(middle.size()), color(kAdded, 0.14f));
@@ -1051,18 +1092,42 @@ private:
     bool result() {
         const Formula::Kind kind = combined_[chosen_].formula.kind;
         const bool path = kind == Formula::Kind::Path, plane = kind == Formula::Kind::Plane;
-        ImGui::SeparatorText(path ? "On the way" : plane ? "Closest to the plane" : "Closest words");
+        const size_t near = neighbours_.size();
+        const std::string closest = near == 1 ? "Closest word to the plane" : "Closest " + std::to_string(near) + " words to the plane";
+        ImGui::SeparatorText(path ? "On the way" : plane ? closest.c_str() : "Closest words");
         int clicked = -1;
         if (path) {
             ui::Flow words;
             for (const int w : combined_[chosen_].words)
                 if (words.button(words_.text(w).c_str())) clicked = w;
         } else {
+            if (plane) reachSlider(combined_[chosen_]);
+            // A long list scrolls by itself, so that what follows it stays close.
+            const float height = float(std::min<size_t>(near, 8)) * ImGui::GetTextLineHeightWithSpacing();
+            if (plane) ImGui::BeginChild("words", {0, height});
             clicked = similarList();
+            if (plane) ImGui::EndChild();
         }
         if (clicked < 0) return false;
         select(clicked), openTab_ = Tab::Similar;
         return true;
+    }
+
+    /// How far from the plane words may be. To the right it reaches out to more of them.
+    void reachSlider(Combined& plane) {
+        if (plane.ranked.size() < 2) return;
+        float reach = plane.reach.value_or(plane.similarities[plane.neighbours.back()]);
+        char lowest[24];
+        std::snprintf(lowest, sizeof lowest, "%.2f###reach", reach);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Reach");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("0.00").x - ImGui::GetStyle().ItemInnerSpacing.x);
+        if (ImGui::SliderFloat(lowest, &reach, plane.similarities[plane.ranked.front()], plane.similarities[plane.ranked.back()], "",
+                               ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_AlwaysClamp)) {
+            reachOut(plane, reach);
+            neighbours_ = plane.neighbours;
+        }
     }
 
     /// Formulas to try, as far as their words are shown. Returns whether one was clicked.
