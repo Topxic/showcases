@@ -60,3 +60,25 @@ vec3 sampleHemisphere(vec3 dir, float roughness, uint seed) {
     }
     return normalize(mix(dir, d, roughness));
 }
+
+// Below this the lobe of sampleHemisphere() is so narrow that it counts as a mirror: a direction
+// chosen any other way never falls into it.
+#define MIN_LOBE_ROUGHNESS 1.0e-3
+
+// Density of sampleHemisphere() per solid angle, for a roughness of at least MIN_LOBE_ROUGHNESS.
+// Before the normalize() its samples lie on the upper half of a sphere with radius r = roughness
+// around (1 - r) * n. t is where the ray along dir leaves that sphere; the cosine density there is
+// converted to the solid angle seen from the origin. For r = 1 this is cos(theta) / PI.
+float hemispherePdf(vec3 n, float roughness, vec3 dir) {
+    float r = min(roughness, 1.0);
+    float c = dot(n, dir);
+    vec3 s = (1.0 - r) * cross(n, dir);
+    float root2 = r * r - dot(s, s);
+    if (c <= 0.0 || root2 <= 0.0) {
+        return 0.0;
+    }
+    float root = sqrt(root2);
+    float t = (1.0 - r) * c + root;
+    float cosine = (t * c - (1.0 - r)) / r;
+    return max(cosine, 0.0) * t * t / (PI * r * root);
+}

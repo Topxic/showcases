@@ -1,10 +1,10 @@
 // SDF path tracer: ray-marched scene (planes, boxes, spheres) with diffuse/glossy reflection,
-// refraction (Schlick Fresnel), depth of field and progressive accumulation. The image resolution
-// follows the scene window and "Save picture" uses asynchronous readback. The scene list
-// (config/scene.json) holds spheres, cubes and planes with a material each. Objects are selected
-// by clicking them in the scene or by dragging a selection box around them, several at a time,
-// and the selection is moved, rotated and scaled together with a transform gizmo, or copied and
-// pasted with Ctrl+C / Ctrl+V.
+// refraction (Schlick Fresnel), light sampling with multiple importance sampling, depth of field
+// and progressive accumulation. The image resolution follows the scene window and "Save picture"
+// uses asynchronous readback. The scene list (config/scene.json) holds spheres, cubes and planes
+// with a material each. Objects are selected by clicking them in the scene or by dragging a
+// selection box around them, several at a time, and the selection is moved, rotated and scaled
+// together with a transform gizmo, or copied and pasted with Ctrl+C / Ctrl+V.
 #include "CameraPanel.h"
 #include "FragmentPass.h"
 #include "Panels.h"
@@ -49,7 +49,7 @@ constexpr glm::uvec2 kWorkgroup{16, 16}; // matches pathtracer.comp (256 invocat
 // One preview pixel covers at most this many image pixels in each direction, however small the
 // tiles are.
 constexpr float kMaxPreviewScale = 8.f;
-constexpr float kPreviewCost = 2.f; // of a preview pixel, in tile pixels: it traces shadow rays too
+constexpr float kPreviewCost = 2.f; // of a preview pixel, in tile pixels: high, so that moving the camera stays fluid
 
 enum Binding : uint32_t { kParams = 0, kFrame = 1, kImage = 2, kObjects = 3, kPreview = 4 };
 
