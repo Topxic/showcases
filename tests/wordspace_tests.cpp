@@ -185,8 +185,34 @@ void formulas(const WordSet& set) {
                               "cake, tea", "cake, tea, cake", "cake, tea, 2*milk", "cake, tea, milk, music"})
         CHECK(normal(wrong) == "error");
 
-    CHECK(lastWord("cake + choc") == "choc");
-    CHECK(lastWord("cake + ").empty());
+    // What is wrong comes with the place to go on typing.
+    auto errorAt = [&](const char* text) { return Formula::parse(set, text).errorAt; };
+    CHECK(errorAt("king - man + wmoan") == 18);
+    CHECK(errorAt("cofee + cake") == 5);
+    CHECK(errorAt("king -") == 6);
+    CHECK(normal("cake & chocolate") == "cake + chocolate");
+    for (const char* mixed : {"cold > hot, warm", "cake, coffee + music", "cake + coffee > music"})
+        CHECK(normal(mixed) == "error");
+
+    auto word = [](std::string_view text, size_t cursor) {
+        const WordAt at = wordAt(text, cursor);
+        return text.substr(at.from, at.to - at.from);
+    };
+    CHECK(word("cake + choc", 11) == "choc");
+    CHECK(word("cake + choc", 2) == "cake");
+    CHECK(word("cake + choc", 7) == "choc");
+    CHECK(word("cake + choc", 5).empty());
+    CHECK(word("cake + ", 7).empty());
+    CHECK(nextSigns("cake ") == "+->,");
+    CHECK(nextSigns("cake + tea ") == "+-");
+    CHECK(nextSigns("cake, tea ") == ",");
+    CHECK(nextSigns("cake, tea, sun ").empty());
+    CHECK(nextSigns("cold > hot ").empty());
+    for (const auto& [wrong, right] : {std::pair("wmoan", "woman"), {"cofee", "coffee"}, {"choclate", "chocolate"}, {"teh", "the"}}) {
+        const std::vector<int> meant = correct(set, wrong, 5);
+        CHECK(std::any_of(meant.begin(), meant.end(), [&, r = right](int w) { return set.text(w) == r; }));
+    }
+    CHECK(correct(set, "xqzxqzxqz", 5).empty());
     const std::vector<int> words = suggest(set, "Choc", 5);
     CHECK(!words.empty() && set.text(words[0]) == "chocolate");
     CHECK(set.text(suggest(set, "cake", 5)[0]) == "cake");
