@@ -29,7 +29,8 @@ struct Formula {
     };
     std::vector<Term> terms;
     Kind kind = Kind::Sum;
-    std::string error; ///< what is wrong with it, for the user; empty if it can be used
+    std::string error;  ///< what is wrong with it, for the user; empty if it can be used
+    size_t errorAt = 0; ///< where to go on typing to correct it, in bytes
 
     static Formula parse(const WordSet& set, std::string_view text) {
         Formula f;
@@ -54,21 +55,27 @@ struct Formula {
             at = end;
             return float(std::atof(digits.c_str()));
         };
-        auto failed = [&](std::string why) {
+        auto failed = [&](std::string why, size_t where = std::string_view::npos) {
             f.error = std::move(why);
+            f.errorAt = std::min(where, text.size());
             return f;
         };
+        bool signs = false; // + or -, which don't go together with the others
+        bool mixed = false;
 
         while (skipSpace(), at < text.size()) {
             float weight = 1;
             // Two words in a row are added.
             for (bool sign = true; sign;) {
                 if (take('-')) weight = -weight;
-                else if (!take('+')) sign = false;
+                else if (!take('+') && !take('&')) sign = false;
+                signs |= sign && !f.terms.empty();
             }
             if (!f.terms.empty()) {
+                const Kind before = f.kind;
                 if (take('>')) f.kind = Kind::Path;
                 else if (take(',')) f.kind = Kind::Plane;
+                mixed |= before != Kind::Sum && f.kind != before;
             }
             if (const auto factor = number()) {
                 weight *= *factor;
@@ -79,10 +86,12 @@ struct Formula {
             while (at < text.size() && isLetter(text[at])) ++at;
             if (at == from)
                 return failed(at == text.size() ? "A word is missing at the end"
-                                                : "\"" + std::string(1, text[at]) + "\" has no meaning here");
+                                                : "\"" + std::string(1, text[at]) +
+                                                      "\" has no meaning here. Write + - > or , between words",
+                              at == text.size() ? at : at + 1);
             const std::string name = lower(text.substr(from, at - from));
             const int word = set.find(name);
-            if (word < 0) return failed("\"" + name + "\" is not in the vocabulary");
+            if (word < 0) return failed("\"" + name + "\" is not in the vocabulary", at);
             if (take('*')) {
                 const auto factor = number();
                 if (!factor) return failed("A number is missing behind *");
@@ -90,7 +99,8 @@ struct Formula {
             }
             f.terms.push_back({word, weight});
         }
-        if (f.terms.size() < 2) return failed("Combine it with another word");
+        if (f.terms.size() < 2) return failed("Add another word, as in cake + chocolate");
+        if (mixed || (signs && f.kind != Kind::Sum)) return failed("Use only one kind of sign: + and -, or >, or commas");
         if (f.kind == Kind::Sum) return f;
         const size_t needed = f.kind == Kind::Path ? 2 : 3;
         bool valid = f.terms.size() == needed;
@@ -99,8 +109,8 @@ struct Formula {
             for (size_t j = 0; j < i; ++j) valid &= f.terms[i].word != f.terms[j].word;
         }
         if (!valid)
-            return failed(f.kind == Kind::Path ? "A path leads from one word to another"
-                                               : "A plane goes through three different words");
+            return failed(f.kind == Kind::Path ? "A path has two different words, as in cold > hot"
+                                               : "A plane needs three different words, as in cake, coffee, music");
         return f;
     }
 
@@ -158,11 +168,23 @@ inline const std::array<Examples, 3> kExamples{{
       "gold, silver, bronze"}},     // sterling, platinum, medal
 }};
 
-/// The word at the end of `text`, which is still being typed. Empty behind a space or a sign.
-inline std::string_view lastWord(std::string_view text) {
-    size_t from = text.size();
+/// The word that `cursor` is in or right behind, which is being typed. Empty behind a space or a sign.
+struct WordAt {
+    size_t from, to;
+};
+inline WordAt wordAt(std::string_view text, size_t cursor) {
+    size_t from = std::min(cursor, text.size()), to = from;
     while (from > 0 && Formula::isLetter(text[from - 1])) --from;
-    return text.substr(from);
+    if (from == to) return {from, from};
+    while (to < text.size() && Formula::isLetter(text[to])) ++to;
+    return {from, to};
+}
+
+/// The signs that can follow a word at the end of `text`.
+inline std::string nextSigns(std::string_view text) {
+    if (text.find('>') != text.npos) return "";
+    if (const auto commas = std::count(text.begin(), text.end(), ','); commas > 0) return commas < 2 ? "," : "";
+    return text.find_first_of("+-&*") != text.npos ? "+-" : "+->,";
 }
 
 /// Words that begin like that: `start` itself, then the most frequent ones.
@@ -173,6 +195,36 @@ inline std::vector<int> suggest(const WordSet& set, std::string_view start, int 
     if (const int exact = set.find(begin); exact >= 0) words.push_back(exact);
     for (int i = 0; i < set.size() && int(words.size()) < n; ++i)
         if (set.text(i).size() > begin.size() && set.text(i).compare(0, begin.size(), begin) == 0) words.push_back(i);
+    return words;
+}
+
+/// Words that are spelled almost like `word`: the fewest mistakes first, then the most frequent ones.
+inline std::vector<int> correct(const WordSet& set, std::string_view word, int n) {
+    const std::string typed = Formula::lower(word);
+    const int length = int(typed.size()), most = length < 5 ? 1 : 2;
+    std::vector<std::pair<int, int>> found; // mistakes, word
+    std::vector<int> before, last, row;
+    for (int w = 0; w < set.size() && length > 1; ++w) {
+        const std::string& other = set.text(w);
+        if (std::abs(int(other.size()) - length) > most) continue;
+        // Letters that are wrong, missing, too many or swapped with the next one count as one mistake.
+        last.resize(other.size() + 1);
+        for (size_t j = 0; j < last.size(); ++j) last[j] = int(j);
+        for (int i = 1; i <= length; ++i) {
+            row.assign(other.size() + 1, i);
+            for (size_t j = 1; j < row.size(); ++j) {
+                row[j] = std::min({last[j] + 1, row[j - 1] + 1, last[j - 1] + (typed[i - 1] != other[j - 1])});
+                if (i > 1 && j > 1 && typed[i - 1] == other[j - 2] && typed[i - 2] == other[j - 1])
+                    row[j] = std::min(row[j], before[j - 2] + 1);
+            }
+            before = std::move(last);
+            last = std::move(row);
+        }
+        if (last.back() <= most) found.emplace_back(last.back(), w);
+    }
+    std::sort(found.begin(), found.end());
+    std::vector<int> words;
+    for (size_t i = 0; i < found.size() && int(i) < n; ++i) words.push_back(found[i].second);
     return words;
 }
 

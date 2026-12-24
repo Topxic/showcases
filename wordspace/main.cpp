@@ -154,13 +154,7 @@ public:
         orbPipeline_->update();
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
 
-        const int count = shownWords();
-        if (count != clusters_.words()) {
-            if (selected_ >= count) select(-1);
-            else if (selected_ >= 0) select(selected_, /*fly=*/false);
-            cluster();
-            calculateAgain();
-        }
+        applyWordCount();
         // Which words may merge depends on their cluster while only one is shown.
         if (clusters_.step(kWordsPerFrame) && only_ >= 0) merge();
         moveCamera(dt, input);
@@ -199,6 +193,14 @@ public:
 private:
     // ---- State --------------------------------------------------------------------------------
 
+    void applyWordCount() {
+        const int count = shownWords();
+        if (count == clusters_.words()) return;
+        if (selected_ >= count) select(-1);
+        else if (selected_ >= 0) select(selected_, /*fly=*/false);
+        cluster();
+        calculateAgain();
+    }
     int shownWords() const { return std::min(properties_.get<int>("wordCount"), words_.size()); }
 
     void cluster() { // starts over; onUpdate does the work
@@ -317,8 +319,22 @@ private:
     void combine() {
         Combined c;
         c.formula = Formula::parse(words_, formula_);
+        note_.clear();
         formulaError_ = c.formula.error;
-        if (!formulaError_.empty()) return;
+        if (!formulaError_.empty()) {
+            cursor_ = c.formula.errorAt;
+            typeAt_ = cursor_; // go on typing where the mistake is
+            return;
+        }
+        // Words that are not shown yet come into view.
+        int rarest = 0;
+        for (const Formula::Term& t : c.formula.terms) rarest = std::max(rarest, t.word);
+        if (rarest >= shownWords()) {
+            const int count = std::min((rarest / 1000 + 1) * 1000, words_.size());
+            properties_.set<int>("wordCount", count);
+            applyWordCount();
+            note_ = "Now showing " + std::to_string(count) + " words, to include \"" + words_.text(rarest) + "\"";
+        }
         c.text = c.formula.text(words_);
         formulaError_ = calculate(c);
         if (!formulaError_.empty()) return;
@@ -981,31 +997,54 @@ private:
         const float button = ui::Flow::buttonWidth("Show");
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x);
         const ui::TextFieldResult field =
-            ui::textField("##formula", "cake + chocolate", formula_, std::exchange(focusFormula_, false));
-        if (field.changed) formulaError_.clear();
+            ui::textField("##formula", "Type a word, like king", formula_, std::exchange(typeAt_, std::nullopt));
+        if (field.active) cursor_ = field.cursor;
+        if (field.changed) formulaError_.clear(), note_.clear();
         ImGui::SameLine();
         if (ImGui::Button("Show") || field.entered) combine();
-        if (!formulaError_.empty()) ImGui::TextWrapped("%s", formulaError_.c_str());
+        if (!formulaError_.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.72f, 0.35f, 1.f));
+            ImGui::TextWrapped("%s", formulaError_.c_str());
+            ImGui::PopStyleColor();
+        }
+        if (!note_.empty()) ImGui::TextWrapped("%s", note_.c_str());
 
         suggestions();
         if (formula_.empty() && combined_.empty()) {
             examples();
         }
-
         if (combined_.empty()) return;
+        if (chosen_ >= 0 && result()) return;
+
         ImGui::SeparatorText("Your points");
-        int chosen = -1;
+        int chosen = -1, removed = -1;
         ui::Flow row;
         for (int k = int(combined_.size()) - 1; k >= 0; --k) {
             const bool on = k == chosen_;
+            const std::string& text = combined_[k].text;
+            ImGui::PushID(text.c_str());
+            row.next(ui::Flow::buttonWidth(text.c_str()) + 1 + ui::Flow::buttonWidth("x"));
             if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (row.button(combined_[k].text.c_str())) chosen = k;
+            if (ImGui::Button(text.c_str())) chosen = k;
+            ImGui::SameLine(0, 1);
+            if (ImGui::Button("x")) removed = k;
             if (on) ImGui::PopStyleColor();
+            ImGui::PopID();
         }
-        if (chosen >= 0) return choose(chosen), void(formula_ = combined_[chosen].text);
-        if (ImGui::CollapsingHeader("Examples") && examples()) return;
-        if (chosen_ < 0) return;
+        if (removed >= 0) {
+            if (formula_ == combined_[removed].text) formula_.clear();
+            return remove(removed);
+        }
+        if (chosen >= 0) {
+            formula_ = combined_[chosen].text;
+            formulaError_.clear(), note_.clear();
+            return choose(chosen);
+        }
+        if (ImGui::CollapsingHeader("Examples")) examples();
+    }
 
+    /// The words that the chosen point, path or plane leads to. Returns whether one was clicked.
+    bool result() {
         const Formula::Kind kind = combined_[chosen_].formula.kind;
         const bool path = kind == Formula::Kind::Path, plane = kind == Formula::Kind::Plane;
         ImGui::SeparatorText(path ? "On the way" : plane ? "Closest to the plane" : "Closest words");
@@ -1017,12 +1056,13 @@ private:
         } else {
             clicked = similarList();
         }
-        if (ImGui::Button(path ? "Remove this path" : plane ? "Remove this plane" : "Remove this point")) remove(chosen_);
-        else if (clicked >= 0) select(clicked), openTab_ = Tab::Similar;
+        if (clicked < 0) return false;
+        select(clicked), openTab_ = Tab::Similar;
+        return true;
     }
 
-    /// Formulas to try, as far as their words are shown. Returns whether one was clicked.
-    bool examples() {
+    /// Formulas to try, as far as their words are shown.
+    void examples() {
         const char* clicked = nullptr;
         for (const Examples& group : kExamples) {
             ImGui::TextWrapped("%s", group.title);
@@ -1035,33 +1075,47 @@ private:
             }
         }
         if (clicked) formula_ = clicked, combine();
-        return clicked;
     }
 
-    /// Words that begin like the one being written, or else what can follow it.
+    /// Words that begin like the one at the cursor, or are spelled almost like it, or else the signs that
+    /// can follow.
     void suggestions() {
-        const std::string_view start = lastWord(formula_);
+        if (chosen_ >= 0 && formula_ == combined_[chosen_].text) return; // already shown
+        cursor_ = std::min(cursor_, formula_.size());
+        const WordAt at = wordAt(formula_, cursor_);
         const size_t end = formula_.find_last_not_of(' ');
         ui::Flow row;
-        if (!start.empty()) {
-            if (chosen_ >= 0 && formula_ == combined_[chosen_].text) return; // already shown
-            const size_t from = formula_.size() - start.size();
-            for (const int w : suggest(words_, start, 8))
+        if (at.from < at.to) {
+            const std::string typed = formula_.substr(at.from, cursor_ - at.from);
+            if (typed != suggestedFor_) {
+                suggestedFor_ = typed;
+                suggested_ = suggest(words_, typed, 8);
+                if ((misspelled_ = suggested_.empty())) suggested_ = correct(words_, typed, 5);
+            }
+            if (misspelled_ && !suggested_.empty()) ImGui::TextUnformatted("Did you mean");
+            for (const int w : suggested_)
                 if (row.button(words_.text(w).c_str())) {
-                    formula_.replace(from, std::string::npos, words_.text(w) + " ");
-                    formulaError_.clear();
-                    focusFormula_ = true;
+                    const bool last = formula_.find_first_not_of(' ', at.to) == std::string::npos;
+                    formula_.replace(at.from, last ? std::string::npos : at.to - at.from, words_.text(w) + (last ? " " : ""));
+                    goOnAt(at.from + words_.text(w).size() + last);
                     return;
                 }
-        } else if (end != std::string::npos && Formula::isLetter(formula_[end])) {
-            for (const char* sign : {"+", "-", ">", ","})
-                if (row.button(sign)) {
-                    if (*sign == ',') formula_.resize(end + 1);
-                    formula_ += std::string(sign) + " ";
-                    formulaError_.clear();
-                    focusFormula_ = true;
+        } else if (end != std::string::npos && cursor_ > end && Formula::isLetter(formula_[end])) {
+            for (const char sign : nextSigns(formula_))
+                if (row.button(sign == '+' ? "+ add" : sign == '-' ? "- take away" : sign == '>' ? "> path to" : ", plane")) {
+                    if (sign == ',') formula_.resize(end + 1);
+                    formula_ += {sign, ' '};
+                    goOnAt(formula_.size());
+                    return;
                 }
         }
+    }
+
+    /// Back to the text field after a button has changed the formula.
+    void goOnAt(size_t cursor) {
+        formulaError_.clear();
+        note_.clear();
+        typeAt_ = cursor_ = cursor;
     }
 
     void clusterPanel(glm::vec2 at, glm::vec2 size) {
@@ -1131,8 +1185,12 @@ private:
 
     std::vector<Combined> combined_;
     int chosen_ = -1; // one of them; never together with selected_
-    std::string formula_, formulaError_;
-    bool focusFormula_ = false;
+    std::string formula_, formulaError_, note_;
+    size_t cursor_ = 0;            // in formula_
+    std::optional<size_t> typeAt_; // go back to the text field, with the cursor there
+    std::string suggestedFor_;     // what suggested_ and misspelled_ belong to
+    std::vector<int> suggested_;
+    bool misspelled_ = false;
     Tab openTab_ = Tab::None;
 
     struct Flight {
