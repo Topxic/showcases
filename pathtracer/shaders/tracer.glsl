@@ -215,22 +215,108 @@ BRDFSample sampleBRDF(RayHit hit, vec3 inDir, uint seed, inout bool isInside) {
     return BRDFSample(outDir, albedo(hit, mat));
 }
 
-// Lights the preview can aim at. A plane is infinite, its light is only found by chance.
+// Lights that surfaces can aim at. A plane is infinite, its light is only found by chance.
 bool isLight(SdfObject o) {
     return o.type != SDF_PLANE && max(o.emissionIor.r, max(o.emissionIor.g, o.emissionIor.b)) > 0.0;
 }
 
-// Light that reaches a matte surface at `origin` directly, divided by its albedo: one shadow ray to
-// a random point on the near side of a random light. With one path per pixel, hoping that a bounce
-// finds the light leaves most of the pixels black. A refractive object in between casts a shadow.
-vec3 directLight(vec3 origin, vec3 normal, uint seed) {
+int countLights() {
     int lights = 0;
     for (int i = 0; i < objectCount; i++) {
         if (isLight(objects[i])) lights++;
     }
-    if (lights == 0) {
-        return vec3(0.0);
+    return lights;
+}
+
+// Area of the cube's faces that are visible from a point, both in its local frame: per axis one of
+// the two opposite faces, or none if the point lies between them. The far faces must not be drawn:
+// a direction to one of them enters through a near one, which would then come up more often than
+// lightPdf() says.
+vec3 visibleFaces(SdfObject o, vec3 from) {
+    return 4.0 * o.params.yzx * o.params.zxy * vec3(greaterThan(abs(from), o.params.xyz));
+}
+
+// Direction from origin to a random point on the visible part of the light. A cube is sampled without
+// its rounding, so a few of the directions pass by its corners.
+vec3 sampleLight(SdfObject o, vec3 origin, uint seed) {
+    vec3 from = (o.invModel * vec4(origin, 1.0)).xyz;
+    vec3 u = vec3(toFloat(hash(seed, 1u)), toFloat(hash(seed, 2u)), toFloat(hash(seed, 3u)));
+    vec3 point;
+    if (o.type == SDF_CUBE) {
+        vec3 h = o.params.xyz;
+        vec3 faces = visibleFaces(o, from);
+        float pick = u.z * (faces.x + faces.y + faces.z);
+        vec3 axis = pick < faces.x ? vec3(1, 0, 0) : pick < faces.x + faces.y ? vec3(0, 1, 0) : vec3(0, 0, 1);
+        float side = dot(axis, from) < 0.0 ? -1.0 : 1.0;
+        vec2 uv = u.xy * 2.0 - 1.0;
+        point = h * (axis.x > 0.0 ? vec3(side, uv) : axis.y > 0.0 ? vec3(uv.x, side, uv.y) : vec3(uv, side));
+    } else {
+        // The visible part is a cap, on which the height above its base is uniform.
+        float z = mix(min(o.params.x / length(from), 1.0), 1.0, u.x);
+        float phi = 2.0 * PI * u.y;
+        vec3 up = normalize(from);
+        vec3 a, b;
+        orthonormalBasis(up, a, b);
+        point = o.params.x * (sqrt(1.0 - z * z) * (cos(phi) * a + sin(phi) * b) + z * up);
     }
+    // To world space: the rows of the inverse model matrix give the model matrix, up to the
+    // determinant, of which only the sign matters for a direction.
+    mat3 rows = transpose(mat3(o.invModel));
+    mat3 model = mat3(cross(rows[1], rows[2]), cross(rows[2], rows[0]), cross(rows[0], rows[1]));
+    return normalize(model * (point - from)) * sign(dot(rows[0], model[0]));
+}
+
+// Density of sampleLight() per solid angle in the direction dir, 0 if it cannot return dir. It
+// follows the ray to the surface that is sampled and converts the density per area found there:
+// distance^2 / (cosine * area). In the light's local frame the distance along the ray stays the
+// same, and the scale of the area and of the normal leave only the determinant.
+float lightPdf(SdfObject o, vec3 origin, vec3 dir) {
+    vec3 from = (o.invModel * vec4(origin, 1.0)).xyz;
+    vec3 d = mat3(o.invModel) * dir;
+    float t, cosine, area;
+    if (o.type == SDF_CUBE) {
+        // The ray enters through the last of the near faces that it crosses.
+        vec3 h = o.params.xyz;
+        vec3 gap = abs(from) - h;
+        vec3 speed = vec3(from.x < 0.0 ? d.x : -d.x, from.y < 0.0 ? d.y : -d.y, from.z < 0.0 ? d.z : -d.z);
+        vec3 ts = vec3(gap.x > 0.0 && speed.x > 0.0 ? gap.x / speed.x : 0.0,
+                       gap.y > 0.0 && speed.y > 0.0 ? gap.y / speed.y : 0.0,
+                       gap.z > 0.0 && speed.z > 0.0 ? gap.z / speed.z : 0.0);
+        t = max(ts.x, max(ts.y, ts.z));
+        vec3 axis = t == ts.x ? vec3(1, 0, 0) : t == ts.y ? vec3(0, 1, 0) : vec3(0, 0, 1);
+        vec3 onFace = abs(from + t * d) * (1.0 - axis);
+        if (t <= 0.0 || any(greaterThan(onFace, h))) {
+            return 0.0;
+        }
+        cosine = dot(axis, speed);
+        vec3 faces = visibleFaces(o, from);
+        area = faces.x + faces.y + faces.z;
+    } else {
+        float r = o.params.x;
+        float a = dot(d, d);
+        float b = dot(from, d);
+        float c = dot(from, from) - r * r;
+        float root2 = b * b - a * c;
+        if (c <= 0.0 || b >= 0.0 || root2 <= 0.0) {
+            return 0.0;
+        }
+        t = (-b - sqrt(root2)) / a;
+        cosine = sqrt(root2) / r;
+        area = 2.0 * PI * r * r * (1.0 - r / length(from));
+    }
+    return t * t * abs(determinant(mat3(o.invModel))) / max(cosine * area, 1.0e-12);
+}
+
+// Multiple importance sampling. Light reaches an opaque surface in two ways: a shadow ray aimed at
+// a light, and the bounce, which may hit one by chance. Aiming is far better for a small light, the
+// bounce for a glossy surface or a light close by. Both are used, each weighted with the power
+// heuristic p^2 / (p^2 + q^2), where p is its own density for the direction and q the other one's.
+// The two weights add up to 1, so no light counts twice.
+
+// The shadow ray's part, divided by the albedo. The lobe's value is its density (see sampleBRDF),
+// so value / p * weight shortens to ratio / (1 + ratio^2): at most 1/2, it cannot cause fireflies.
+// A refractive object in between casts a shadow; only the bounces carry light through it.
+vec3 directLight(vec3 origin, vec3 normal, float roughness, int lights, uint seed) {
     int skip = min(int(toFloat(hash(seed, 0u)) * float(lights)), lights - 1);
     int light = 0;
     for (int i = 0; i < objectCount; i++) {
@@ -239,53 +325,33 @@ vec3 directLight(vec3 origin, vec3 normal, uint seed) {
             break;
         }
     }
-
-    // A point on the surface in the light's local frame, its normal and the area it is drawn from.
-    SdfObject o = objects[light];
-    vec3 from = (o.invModel * vec4(origin, 1.0)).xyz;
-    vec3 u = vec3(toFloat(hash(seed, 1u)), toFloat(hash(seed, 2u)), toFloat(hash(seed, 3u)));
-    vec3 point, n;
-    float area;
-    if (o.type == SDF_CUBE) {
-        vec3 h = o.params.xyz;
-        vec3 faces = 4.0 * h.yzx * h.zxy;
-        area = faces.x + faces.y + faces.z;
-        float pick = u.z * area;
-        vec3 axis = pick < faces.x ? vec3(1, 0, 0) : pick < faces.x + faces.y ? vec3(0, 1, 0) : vec3(0, 0, 1);
-        n = axis * (dot(axis, from) < 0.0 ? -1.0 : 1.0);
-        vec2 uv = u.xy * 2.0 - 1.0;
-        point = h * (axis.x > 0.0 ? vec3(n.x, uv) : axis.y > 0.0 ? vec3(uv.x, n.y, uv.y) : vec3(uv, n.z));
-    } else {
-        float z = u.x * 2.0 - 1.0;
-        float phi = 2.0 * PI * u.y;
-        n = vec3(sqrt(1.0 - z * z) * vec2(cos(phi), sin(phi)), z);
-        n *= dot(n, from) < 0.0 ? -1.0 : 1.0;
-        point = n * o.params.x;
-        area = 2.0 * PI * o.params.x * o.params.x;
+    vec3 direction = sampleLight(objects[light], origin, seed);
+    float bouncePdf = hemispherePdf(normal, roughness, direction);
+    if (bouncePdf <= 0.0) {
+        return vec3(0.0);
     }
-
-    // To world space. The rows of the inverse model matrix give the model matrix.
-    mat3 rows = transpose(mat3(o.invModel));
-    float det = dot(rows[0], cross(rows[1], rows[2]));
-    mat3 model = mat3(cross(rows[1], rows[2]), cross(rows[2], rows[0]), cross(rows[0], rows[1])) / det;
-    vec3 toLight = model * (point - from);
-    vec3 worldNormal = rows * n;
-    area *= length(worldNormal) / abs(det);
-
-    float distance2 = max(dot(toLight, toLight), EPS);
-    vec3 direction = toLight / sqrt(distance2);
-    float cosines = max(dot(normal, direction), 0.0) * max(-dot(normalize(worldNormal), direction), 0.0);
-    if (cosines <= 0.0) {
+    float pdf = lightPdf(objects[light], origin, direction) / float(lights);
+    if (pdf <= 0.0) {
         return vec3(0.0);
     }
     RayHit hit = rayMarching(origin, direction, false);
     if (!hit.valid || hit.objIdx != light) {
         return vec3(0.0);
     }
-    return o.emissionIor.rgb * (cosines * area * float(lights) / (PI * distance2));
+    float ratio = bouncePdf / pdf;
+    return objects[light].emissionIor.rgb * (ratio / (1.0 + ratio * ratio));
 }
 
-// Bounces of a preview path, each of which may cost a shadow ray as well.
+// The bounce's part: the weight of the light that a bounce with the density bouncePdf has hit.
+float bounceWeight(int objIdx, vec3 origin, vec3 dir, float bouncePdf, int lights) {
+    if (!isLight(objects[objIdx])) {
+        return 1.0;
+    }
+    float ratio = lightPdf(objects[objIdx], origin, dir) / (float(lights) * bouncePdf);
+    return 1.0 / (1.0 + ratio * ratio);
+}
+
+// Bounces of a preview path.
 #define PREVIEW_BOUNCES 5
 
 vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
@@ -296,7 +362,8 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
     vec3 throughput = vec3(1.0);
     BRDFSample brdf;
     int bounces = tracePreview != 0u ? min(maxBounces, PREVIEW_BOUNCES) : maxBounces;
-    bool lightCounted = false; // the last matte surface has already received the light directly
+    int lights = countLights();
+    float bouncePdf = 0.0; // of rayDirection, if the last surface has also sent a shadow ray; else 0
 
     while (numHits < bounces && length(throughput) > EPS) {
 
@@ -307,9 +374,8 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         }
 
         Material mat = getMaterial(hit.objIdx);
-        if (!lightCounted || !isLight(objects[hit.objIdx])) {
-            radiance += throughput * mat.emission;
-        }
+        float weight = bouncePdf > 0.0 ? bounceWeight(hit.objIdx, rayOrigin, rayDirection, bouncePdf, lights) : 1.0;
+        radiance += throughput * mat.emission * weight;
 
         brdf = sampleBRDF(hit, rayDirection, hash(numHits, seed), isInside);
         throughput *= brdf.color;
@@ -323,12 +389,13 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         rayOrigin = hit.p + 2.0 * hitEpsilon(hit.t) * (isInside ? -hit.n : hit.n);
         numHits += 1;
 
-        // A glossy surface sends its rays into a narrow lobe, which finds the light well enough.
-        if (tracePreview != 0u && mat.ior <= 0.0) {
-            lightCounted = mat.roughness >= 1.0;
-            if (lightCounted) {
-                radiance += throughput * directLight(rayOrigin, hit.n, hash(numHits, seed, 0x6c69u));
-            }
+        // Glass and mirrors have only one direction to go, so there is nothing to aim. After the
+        // last bounce no ray could hit a light, and a shadow ray would add light that maxBounces
+        // leaves out.
+        bouncePdf = 0.0;
+        if (lights > 0 && numHits < bounces && !isInside && mat.ior <= 0.0 && mat.roughness >= MIN_LOBE_ROUGHNESS) {
+            radiance += throughput * directLight(rayOrigin, hit.n, mat.roughness, lights, hash(numHits, seed, 0x6c69u));
+            bouncePdf = hemispherePdf(hit.n, mat.roughness, rayDirection);
         }
 
         // Russian roulette: end the path with probability 1 - p and scale the survivors by 1 / p,
