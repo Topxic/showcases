@@ -313,10 +313,16 @@ float lightPdf(SdfObject o, vec3 origin, vec3 dir) {
 // heuristic p^2 / (p^2 + q^2), where p is its own density for the direction and q the other one's.
 // The two weights add up to 1, so no light counts twice.
 
-// The shadow ray's part, divided by the albedo. The lobe's value is its density (see sampleBRDF),
-// so value / p * weight shortens to ratio / (1 + ratio^2): at most 1/2, it cannot cause fireflies.
-// A refractive object in between casts a shadow; only the bounces carry light through it.
-vec3 directLight(vec3 origin, vec3 normal, float roughness, int lights, uint seed) {
+// Shadow rays that would bring less than this much light are drawn by lot: a ray that brings a tenth
+// of it is sent once in ten times and counts ten times. Rays that graze a light or a surface take
+// the most steps and bring the least, so this saves most of the cost for hardly any noise.
+#define FULL_SHADOW_RAY 0.1
+
+// The shadow ray's part, for a path with the given throughput. The lobe's value is its density (see
+// sampleBRDF), so value / p * weight shortens to ratio / (1 + ratio^2): at most 1/2, it cannot
+// cause fireflies. A refractive object in between casts a shadow; only the bounces carry light
+// through it.
+vec3 directLight(vec3 throughput, vec3 origin, vec3 normal, float roughness, int lights, uint seed) {
     int skip = min(int(toFloat(hash(seed, 0u)) * float(lights)), lights - 1);
     int light = 0;
     for (int i = 0; i < objectCount; i++) {
@@ -334,12 +340,17 @@ vec3 directLight(vec3 origin, vec3 normal, float roughness, int lights, uint see
     if (pdf <= 0.0) {
         return vec3(0.0);
     }
+    float ratio = bouncePdf / pdf;
+    vec3 radiance = throughput * objects[light].emissionIor.rgb * (ratio / (1.0 + ratio * ratio));
+    float keep = min(max(radiance.r, max(radiance.g, radiance.b)) / FULL_SHADOW_RAY, 1.0);
+    if (toFloat(hash(seed, 4u)) >= keep) {
+        return vec3(0.0);
+    }
     RayHit hit = rayMarching(origin, direction, false);
     if (!hit.valid || hit.objIdx != light) {
         return vec3(0.0);
     }
-    float ratio = bouncePdf / pdf;
-    return objects[light].emissionIor.rgb * (ratio / (1.0 + ratio * ratio));
+    return radiance / keep;
 }
 
 // The bounce's part: the weight of the light that a bounce with the density bouncePdf has hit.
@@ -394,7 +405,7 @@ vec3 getColor(vec3 rayOrigin, vec3 rayDirection, uint seed)
         // leaves out.
         bouncePdf = 0.0;
         if (lights > 0 && numHits < bounces && !isInside && mat.ior <= 0.0 && mat.roughness >= MIN_LOBE_ROUGHNESS) {
-            radiance += throughput * directLight(rayOrigin, hit.n, mat.roughness, lights, hash(numHits, seed, 0x6c69u));
+            radiance += directLight(throughput, rayOrigin, hit.n, mat.roughness, lights, hash(numHits, seed, 0x6c69u));
             bouncePdf = hemispherePdf(hit.n, mat.roughness, rayDirection);
         }
 
