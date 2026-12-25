@@ -1,0 +1,22 @@
+#make { position: fixed; z-index: 2; bottom: 16px; left: calc(50% + 165px); transform: translateX(-50%); /* the middle of the scene, beside the panels */
+  max-width: min(25rem, calc(100vw - 350px)); color-scheme: dark; color: #e4e6ea; font: 15px/1.45 system-ui, sans-serif; }
+#make * { box-sizing: border-box; }
+#make [hidden] { display: none !important; }
+#make section { background: #181a21f2; border: 1px solid #3a3e4b; border-radius: 12px; padding: .9rem 1rem; }
+#make h2 { font-size: 1.05rem; margin: 0 0 .3rem; }
+#make p { margin: .3rem 0; }
+#make .quiet { color: #a9aeb9; font-size: .87rem; }
+#make .row { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; align-items: center; }
+#make button, #make .pick, #make select { font: inherit; min-height: 44px; padding: .4rem .9rem; border-radius: 9px; border: 1px solid #596072; background: #262a35; color: inherit; cursor: pointer; }
+#make .pick { display: inline-flex; align-items: center; position: relative; }
+#make .main { background: #2f62d3; border-color: #2f62d3; color: #fff; font-weight: 600; }
+#make :is(button, select):focus-visible, #make .pick:focus-within { outline: 3px solid #9dbcff; outline-offset: 2px; }
+#make input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+#make progress { width: 100%; height: 8px; display: block; margin: .5rem 0; }
+#make pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; font-size: .75rem; margin: .5rem 0; }
+#make .bad { color: #ffab99; }
+/* As plr::ui::compact(): there the panels hide behind a button at the bottom, and the scene fills the screen. */
+@media (max-width: 499px), (max-height: 499px), (hover: none) and (pointer: coarse) {
+  #make { bottom: auto; top: 12px; left: 12px; right: 12px; transform: none; max-width: 26rem; margin: 0 auto; text-align: left; }
+  #make .open { display: block; margin: 0 auto; }
+}

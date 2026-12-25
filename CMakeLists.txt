@@ -101,7 +101,34 @@ endif()
 if(TARGET splat)
     find_package(ZLIB REQUIRED)
     target_link_libraries(splat PRIVATE ZLIB::ZLIB)
-    if(NOT EMSCRIPTEN)
+    if(EMSCRIPTEN)
+        target_link_options(splat PRIVATE "SHELL:-sEXPORTED_RUNTIME_METHODS=ccall,FS,HEAPU8"
+            "SHELL:-sEXPORTED_FUNCTIONS=_main,_malloc,_free")
+        # splat.make/: the page's part of making a splat, with COLMAP at the version that package-lock.json pins.
+        find_program(NPM npm REQUIRED)
+        set(web ${CMAKE_CURRENT_SOURCE_DIR}/splat/web)
+        set(packages ${CMAKE_CURRENT_BINARY_DIR}/splat-packages)
+        set(make_dir ${CMAKE_CURRENT_BINARY_DIR}/splat.make)
+        add_custom_command(OUTPUT ${packages}/installed
+            COMMAND ${CMAKE_COMMAND} -E copy ${web}/package.json ${web}/package-lock.json ${packages}
+            COMMAND ${CMAKE_COMMAND} -E chdir ${packages} ${NPM} ci --ignore-scripts --no-audit --no-fund
+            COMMAND ${CMAKE_COMMAND} -E touch ${packages}/installed
+            DEPENDS ${web}/package.json ${web}/package-lock.json VERBATIM)
+        file(MAKE_DIRECTORY ${packages})
+        set(page ${web}/make.js ${web}/frames.js ${web}/style.css)
+        set(colmap ${packages}/node_modules/colmap-wasm)
+        add_custom_command(OUTPUT ${make_dir}/copied
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${make_dir}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${make_dir}/colmap
+            COMMAND ${CMAKE_COMMAND} -E copy ${page} ${make_dir}
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/dist ${make_dir}/colmap/dist
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/wasm ${make_dir}/colmap/wasm
+            COMMAND ${CMAKE_COMMAND} -E copy ${colmap}/LICENSE ${colmap}/THIRD_PARTY_NOTICES.md ${make_dir}/colmap
+            COMMAND ${CMAKE_COMMAND} -E touch ${make_dir}/copied
+            DEPENDS ${page} ${packages}/installed VERBATIM)
+        add_custom_target(splat_make DEPENDS ${make_dir}/copied)
+        add_dependencies(splat splat_make)
+    else()
         # Training from the command line. The device comes without a window, straight from the engine's sources.
         add_library(splat_headless INTERFACE)
         target_include_directories(splat_headless INTERFACE splat splat/tools ${PLR_ENGINE_DIR}/src/rhi/opengl)

@@ -1,5 +1,7 @@
 // Gaussian splats: a scene as a cloud of soft, coloured ellipsoids. So far the viewer: it unpacks a compressed SPZ
-// file on the GPU, sorts the splats by depth for every frame and blends them. Making them from a video comes next.
+// file on the GPU, sorts the splats by depth for every frame and blends them. In the browser it also makes them from a
+// video: web/make.js finds the cameras and hands photos over to splat_train() below.
+#include "LiveTraining.h"
 #include "Panels.h"
 #include "Splats.h"
 #include "Viewer.h"
@@ -14,9 +16,14 @@
 
 #include <imgui.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,7 +49,54 @@ public:
         dialog_.setFilter({".spz"});
         resizeViewport(ui::initialViewportSize());
         open(file_);
+#ifdef __EMSCRIPTEN__
+        if (device.features().compute) EM_ASM({ import(new URL('splat.make/make.js', document.baseURI)); });
+#endif
     }
+
+    // Making a splat. The page asks for a video, finds the cameras and then calls these.
+
+    /// A picture that the training may use, 4 bytes a pixel.
+    void addPicture(std::string name, glm::uvec2 size, const uint32_t* pixels) {
+        pictures_[std::move(name)] = {size, std::vector<uint32_t>(pixels, pixels + size_t(size.x) * size.y)};
+    }
+
+    /// Starts with the pictures that COLMAP found a camera for. `folder` holds its three files.
+    void train(const std::string& folder, const splat::Training& training) {
+        stopTraining();
+        std::vector<splat::Colmap::Lens> lenses;
+        splat::Scene scene = splat::Colmap::read(folder, lenses);
+        std::vector<splat::Photo> photos;
+        for (size_t i = 0; i < scene.photos.size(); ++i) {
+            const auto picture = pictures_.find(scene.photos[i].name);
+            if (picture == pictures_.end()) continue;
+            splat::Colmap::setPicture(scene.photos[i], lenses[i], picture->second.size, picture->second.pixels);
+            photos.push_back(std::move(scene.photos[i]));
+            pictures_.erase(picture); // a phone has no room for them twice
+        }
+        pictures_.clear();
+        std::sort(photos.begin(), photos.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        scene.photos = std::move(photos);
+        splat::settle(scene);
+        training_ = std::make_unique<splat::LiveTraining>(*device_, SHOWCASE_DIR "/shaders/", std::move(scene), training);
+        made_.clear();
+        fileBytes_ = 0;
+        error_.clear();
+        properties_.set<bool>("turning", false);
+        lookFromPhoto();
+    }
+
+    /// Keeps showing the last picture, so that the page has the GPU to itself while it looks for the cameras.
+    void pause(bool paused) { paused_ = paused; }
+
+    void stopTraining() {
+        if (!training_) return;
+        training_->stop();
+        stopping_.push_back(std::move(training_));
+    }
+    splat::LiveTraining* training() { return training_.get(); }
+    /// The file of the splat that was made last.
+    const std::vector<uint8_t>& made() const { return made_; }
 
     void onGui() override {
         showcase::performancePanel(dt_, quality_);
@@ -59,11 +113,14 @@ public:
         dt_ = dt;
         retired_.clear(); // ImGui has finished with last frame's textures
         viewer_->update();
+        std::erase_if(stopping_, [](const auto& t) { return t->idle(); });
+        if (training_) followTraining();
         if (pendingViewport_ != viewport_) resizeViewport(pendingViewport_);
         moveCamera(dt, input);
     }
 
     void onRender() override {
+        if (paused_) return;
         auto encoder = device_->createCommandEncoder();
         viewer_->prepare(*encoder, camera_, viewport_,
                          {properties_.get<float>("splatSize"), properties_.get<int>("shDegree")});
@@ -77,14 +134,29 @@ public:
     }
 
 private:
+    void followTraining() {
+        training_->update();
+        const std::optional<splat::Cloud> cloud = training_->take();
+        if (!cloud || cloud->size() == 0) return;
+        const splat::Packed splats = splat::pack(*cloud);
+        viewer_->show(splats);
+        if (!training_->finished()) return;
+        made_ = splat::writeSpz(splats);
+        setSizes(splats, made_.size());
+    }
+
+    void setSizes(const splat::Packed& splats, size_t fileBytes) {
+        fileBytes_ = fileBytes;
+        // Position, size, rotation, opacity and colour as 32-bit numbers.
+        plainBytes_ = splats.size() * size_t(14 + splats.shBytes()) * 4;
+    }
+
     void open(const std::string& path) {
         try {
             const std::vector<uint8_t> file = splat::readFile(path);
             const splat::Packed splats = splat::readSpz(file);
             viewer_->show(splats);
-            fileBytes_ = file.size();
-            // Position, size, rotation, opacity and colour as 32-bit numbers.
-            plainBytes_ = splats.size() * size_t(14 + splats.shBytes()) * 4;
+            setSizes(splats, file.size());
             error_.clear();
             showAll();
         } catch (const std::exception& e) {
@@ -102,6 +174,8 @@ private:
 #ifndef __EMSCRIPTEN__ // the engine cannot reach the visitor's own files yet
             if (ImGui::Button("Open...")) dialog_.open(ui::FileDialog::Mode::Open, SHOWCASE_DIR "/config");
 #endif
+            if (training_ && !training_->finished())
+                ImGui::Text("Training: step %d of %d", training_->steps(), training_->goal());
             if (!error_.empty()) {
                 ImGui::PushTextWrapPos(0.f);
                 ImGui::TextColored({1, 0.45f, 0.4f, 1}, "%s", error_.c_str());
@@ -120,6 +194,19 @@ private:
         camera_.setUp(kUp);
         camera_.setCenter(viewer_->middle());
         camera_.setEye(viewer_->middle() + glm::normalize(glm::vec3(0.45f, 0.32f, 1.f)) * (3.f * r));
+    }
+
+    /// Where the camera was in the middle of the video. What it did not see is a blur.
+    void lookFromPhoto() {
+        const splat::Scene& scene = training_->scene();
+        const glm::vec3 eye = scene.photos[scene.photos.size() / 2].eye(), target = splat::lookedAt(scene);
+        const float distance = std::max(glm::distance(eye, target), 0.1f);
+        camera_.setNearFar(0.01f * distance, 1000 * distance);
+        orbit_.setRadiusLimits(0.1f * distance, 4 * distance);
+        orbit_.setCenter(target);
+        camera_.setUp(kUp);
+        camera_.setCenter(target);
+        camera_.setEye(eye);
     }
 
     /// Either mouse button turns, not only the right one.
@@ -156,6 +243,17 @@ private:
     showcase::QualityControl quality_;
     std::unique_ptr<splat::Viewer> viewer_;
     ui::FileDialog dialog_;
+
+    struct Picture {
+        glm::uvec2 size;
+        std::vector<uint32_t> pixels;
+    };
+    std::map<std::string, Picture> pictures_;
+    std::unique_ptr<splat::LiveTraining> training_;
+    std::vector<std::unique_ptr<splat::LiveTraining>> stopping_; // until the GPU has answered
+    std::vector<uint8_t> made_;
+    bool paused_ = false;
+
     std::string error_;
     size_t fileBytes_ = 0, plainBytes_ = 0;
 
@@ -168,12 +266,41 @@ private:
     float dt_ = 0;
 };
 
+SplatApp* theApp = nullptr;
+
 } // namespace
+
+#ifdef __EMSCRIPTEN__
+extern "C" { // for web/make.js
+EMSCRIPTEN_KEEPALIVE void splat_picture(const char* name, uint32_t width, uint32_t height, const uint32_t* pixels) {
+    theApp->addPicture(name, {width, height}, pixels);
+}
+EMSCRIPTEN_KEEPALIVE void splat_pause(int paused) { theApp->pause(paused != 0); }
+EMSCRIPTEN_KEEPALIVE void splat_train(const char* folder, int steps, uint32_t gaussians, int shDegree) {
+    splat::Training training;
+    training.steps = steps;
+    training.gaussians = gaussians;
+    training.shDegree = shDegree;
+    theApp->train(folder, training);
+}
+EMSCRIPTEN_KEEPALIVE int splat_steps() { return theApp->training() ? theApp->training()->steps() : 0; }
+EMSCRIPTEN_KEEPALIVE int splat_finished() { return theApp->training() && theApp->training()->finished(); }
+EMSCRIPTEN_KEEPALIVE uint32_t splat_count() { return theApp->training() ? theApp->training()->count() : 0; }
+EMSCRIPTEN_KEEPALIVE void splat_finish_now() {
+    if (theApp->training()) theApp->training()->finishNow();
+}
+EMSCRIPTEN_KEEPALIVE void splat_cancel() { theApp->stopTraining(); }
+EMSCRIPTEN_KEEPALIVE const uint8_t* splat_file() { return theApp->made().data(); }
+EMSCRIPTEN_KEEPALIVE size_t splat_file_size() { return theApp->made().size(); }
+}
+#endif
 
 int main(int argc, char** argv) { // splat [file.spz]
     platform::AppConfig config;
     config.title = "splat";
     config.width = 1600;
     config.height = 900;
-    return platform::run(config, std::make_unique<SplatApp>(argc > 1 ? argv[1] : SHOWCASE_DIR "/config/sample.spz"));
+    auto splats = std::make_unique<SplatApp>(argc > 1 ? argv[1] : SHOWCASE_DIR "/config/sample.spz");
+    theApp = splats.get();
+    return platform::run(config, std::move(splats));
 }

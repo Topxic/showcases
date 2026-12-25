@@ -1,0 +1,8 @@
+{
+  "name": "splat-make",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "colmap-wasm": "0.1.0"
+  }
+}
