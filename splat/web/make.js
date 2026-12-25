@@ -203,7 +203,7 @@ async function run(file) {
       if (signal.aborted) throw cancelled();
       stage(0, d, n);
     });
-    report.push(`Video: ${video.duration.toFixed(1)} s, ${video.source}, read in ${((performance.now() - begin) / 1000).toFixed(1)} s`);
+    report.push(`Video: ${video.duration.toFixed(1)} s, ${video.source}, ${video.frames.length} frames, ${video.stalls ?? 0} stalls, read in ${((performance.now() - begin) / 1000).toFixed(1)} s`);
     const cameras = await findCameras(video, signal, report);
     stage(4, 0, 0, 'Getting ready');
     await drawn();
