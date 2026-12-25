@@ -49,7 +49,8 @@ Ellipse project(vec3 position, mat3 shape, float opacity) {
     vec4 clip = view.projection * vec4(p, 1.0);
     e.centre = clip.xy / clip.w;
     vec2 size = 2.0 * reachOf(opacity) * (abs(e.axes[0]) + abs(e.axes[1])) / view.screen.xy;
-    if (all(lessThan(abs(e.centre), 1.0 + size))) e.depth = depth;
+    // The projection is only right near the view: far beside it, even a small one would be smeared over the picture.
+    if (all(lessThan(abs(e.centre), min(1.0 + size, 1.5)))) e.depth = depth;
     return e;
 }
 
