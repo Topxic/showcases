@@ -16,6 +16,14 @@ target_link_libraries(wordspace_tests PRIVATE showcase_common)
 target_compile_definitions(wordspace_tests PRIVATE WORDS_FILE="${PROJECT_SOURCE_DIR}/wordspace/config/words.bin")
 add_test(NAME wordspace_tests COMMAND wordspace_tests)
 
+find_package(ZLIB REQUIRED)
+# The SPZ files and the order of the splats, without a window.
+add_executable(splat_tests splat_tests.cpp)
+target_include_directories(splat_tests PRIVATE ${PROJECT_SOURCE_DIR}/splat)
+target_link_libraries(splat_tests PRIVATE showcase_common ZLIB::ZLIB)
+target_compile_definitions(splat_tests PRIVATE SAMPLE_FILE="${PROJECT_SOURCE_DIR}/splat/config/sample.spz")
+add_test(NAME splat_tests COMMAND splat_tests)
+
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
 # (PLR_FIXED_DT) makes animation and simulation deterministic. The quality is fixed too, else the
