@@ -21,7 +21,10 @@ const uint kAtOnce = 28u; // pairs; 28 * 9 fits the 256 invocations that carry t
 const float kOne = 32768.0;
 shared int sums[kAtOnce * kSlopes];
 
-void add(uint slot, float value) { atomicAdd(sums[slot], int(round(value * kOne))); }
+void add(uint slot, float value) {
+    int v = int(round(value * kOne));
+    if (v != 0) atomicAdd(sums[slot], v);
+}
 
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -44,8 +47,10 @@ void main() {
         barrier();
         for (uint n = 0u; n < kAtOnce && start + n < end && through > kOpaque; n++) {
             uint at = 3u * owners[pairs[start + n]];
-            Ellipse e = unpackEllipse(ellipses[at], ellipses[at + 1u], ellipses[at + 2u]);
-            vec2 d = vec2(pixel) + 0.5 - e.centre;
+            vec4 box = ellipses[at];
+            vec2 d = vec2(pixel) + 0.5 - box.xy;
+            if (any(greaterThan(abs(d), box.zw))) continue;
+            Ellipse e = unpackEllipse(box, ellipses[at + 1u], ellipses[at + 2u]);
             vec2 z = vec2(e.whiten.x * d.x, e.whiten.y * d.x + e.whiten.z * d.y);
             float z2 = dot(z, z);
             if (z2 > e.reach2) continue;

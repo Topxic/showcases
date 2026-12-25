@@ -18,8 +18,10 @@ void main() {
     float through = 1.0; // the light that comes past what is in front
     for (uint k = ranges[tile]; k < ranges[tile + 1u] && through > kOpaque; k++) {
         uint at = 3u * owners[pairs[k]];
-        Ellipse e = unpackEllipse(ellipses[at], ellipses[at + 1u], ellipses[at + 2u]);
-        vec2 d = vec2(pixel) + 0.5 - e.centre;
+        vec4 box = ellipses[at];
+        vec2 d = vec2(pixel) + 0.5 - box.xy;
+        if (any(greaterThan(abs(d), box.zw))) continue;
+        Ellipse e = unpackEllipse(box, ellipses[at + 1u], ellipses[at + 2u]);
         vec2 z = vec2(e.whiten.x * d.x, e.whiten.y * d.x + e.whiten.z * d.y);
         float z2 = dot(z, z);
         if (z2 > e.reach2) continue;

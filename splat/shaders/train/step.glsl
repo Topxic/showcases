@@ -13,7 +13,7 @@ layout(std140, set = 0, binding = 0) uniform Step {
 } step_;
 
 const int kTile = 16;
-const float kOpaque = 1e-4; // less light than this is not followed any further
+const float kOpaque = 2e-3; // less light than this, half a step of a colour byte, is not followed any further
 const int kCoefficients = 11; // where the colour starts among the numbers of a Gaussian:
                               // position 0, log(scale) 3, rotation 6, opacity 10
 
