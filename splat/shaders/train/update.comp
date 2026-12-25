@@ -1,0 +1,134 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+#include "camera.glsl"
+
+// Once per Gaussian: carries the slopes of its ellipse on to its numbers and takes a step downhill (Adam).
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) buffer Numbers { float numbers[]; };
+layout(std430, set = 0, binding = 2) buffer Means { vec2 means[]; }; // running, of the slope and of its square
+layout(std430, set = 0, binding = 3) readonly buffer Slopes { float slopes[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Starts { uvec2 starts[]; };
+
+const int kMostNumbers = kCoefficients + 48;
+
+vec3 three(uint at) { return vec3(numbers[at], numbers[at + 1u], numbers[at + 2u]); }
+
+/// Slopes by the quaternion `q` from those by the rotation matrix it stands for.
+vec4 byRotation(mat3 g, vec4 q) { // g[column][row]
+    vec3 across = vec3(g[1][2] - g[2][1], g[2][0] - g[0][2], g[0][1] - g[1][0]);
+    vec3 both = vec3(g[1][2] + g[2][1], g[2][0] + g[0][2], g[0][1] + g[1][0]); // yz, xz, xy
+    vec3 own = vec3(g[0][0], g[1][1], g[2][2]);
+    vec4 r;
+    r.x = q.y * both.z + q.z * both.y + q.w * across.x - 2.0 * q.x * (own.y + own.z);
+    r.y = q.x * both.z + q.z * both.x + q.w * across.y - 2.0 * q.y * (own.x + own.z);
+    r.z = q.x * both.y + q.y * both.x + q.w * across.z - 2.0 * q.z * (own.x + own.y);
+    r.w = dot(q.xyz, across);
+    return 2.0 * r;
+}
+
+uint hash(uint x) { // PCG
+    x = x * 747796405u + 2891336453u;
+    x = ((x >> ((x >> 28) + 4u)) ^ x) * 277803737u;
+    return (x >> 22) ^ x;
+}
+
+vec3 normalNoise(uint i) {
+    uvec4 h;
+    h.x = hash(i ^ hash(step_.seed.x));
+    h.y = hash(h.x + 1u);
+    h.z = hash(h.y + 2u);
+    h.w = hash(h.z + 3u);
+    vec4 u = (vec4(h >> 8) + 0.5) / 16777216.0;
+    vec2 r = sqrt(-2.0 * log(u.xz)), a = 6.28318531 * u.yw;
+    return vec3(r.x * cos(a.x), r.x * sin(a.x), r.y * cos(a.y));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(step_.splats.x)) return;
+    uint at = i * uint(step_.splats.y);
+    int used = kCoefficients + 3 + 3 * step_.splats.z * (step_.splats.z + 2);
+
+    float s[9];
+    for (int k = 0; k < 9; k++) s[k] = 0.0;
+    uvec2 pairs = starts[i];
+    for (uint p = pairs.x; p < pairs.x + pairs.y; p++)
+        for (uint k = 0u; k < 9u; k++) s[k] += slopes[9u * p + k];
+
+    vec3 position = three(at);
+    vec3 size = exp(three(at + 3u));
+    vec4 rotation = vec4(three(at + 6u), numbers[at + 9u]);
+    float turned = length(rotation);
+    rotation /= turned;
+    mat3 turn = rotationMatrix(rotation);
+    float opacity = min(1.0 / (1.0 + exp(-numbers[at + 10u])), 0.999);
+
+    float g[kMostNumbers];
+    for (int k = 0; k < kMostNumbers; k++) g[k] = 0.0;
+    if (pairs.y > 0u) {
+        vec3 q = toCamera(position);
+        vec3 ju = slopeOf(q, 0), jv = slopeOf(q, 1);
+        vec3 u = size * (ju * turn), v = size * (jv * turn);
+        vec3 w = whitening(dot(u, u) + kLowPass, dot(u, v), dot(v, v) + kLowPass);
+
+        // By the centre, and by the covariance (a b; b c), in pixels.
+        vec2 centre = opacity * vec2(w.x * s[4] + w.y * s[5], w.z * s[5]);
+        float a = 0.5 * opacity * (w.x * w.x * s[6] + 2.0 * w.x * w.y * s[7] + w.y * w.y * s[8]);
+        float b = opacity * (w.x * w.z * s[7] + w.y * w.z * s[8]);
+        float c = 0.5 * opacity * w.z * w.z * s[8];
+        vec3 gu = 2.0 * a * u + b * v, gv = 2.0 * c * v + b * u;
+
+        // The ellipse moves with the centre and changes its shape with the place in the picture and the depth.
+        vec3 tu = turn * (size * gu), tv = turn * (size * gv);
+        vec2 f = step_.lens.xy / q.z, tilt = q.xy / q.z;
+        vec2 away = vec2(dot(tu, step_.forward.xyz), dot(tv, step_.forward.xyz));
+        vec2 sideways = f * (centre - away / q.z);
+        float deeper = -dot(sideways, tilt) - (dot(tu, ju) + dot(tv, jv)) / q.z;
+        // The colour's change with the direction is left out: it is small and noisy.
+        vec3 p = sideways.x * step_.right.xyz + sideways.y * step_.down.xyz + deeper * step_.forward.xyz;
+
+        vec3 byScale = gu * u + gv * v;
+        mat3 byTurn;
+        for (int k = 0; k < 3; k++) byTurn[k] = size[k] * (gu[k] * ju + gv[k] * jv);
+        vec4 r = byRotation(byTurn, rotation);
+        r = (r - rotation * dot(rotation, r)) / turned;
+
+        float base[15];
+        harmonics(normalize(position - eye()), base);
+        vec3 color = 0.5 + kConstant * three(at + uint(kCoefficients));
+        for (int n = 0; n < step_.splats.z * (step_.splats.z + 2); n++)
+            color += base[n] * three(at + uint(kCoefficients + 3 + 3 * n));
+
+        for (int k = 0; k < 3; k++) {
+            g[k] = p[k];
+            g[3 + k] = byScale[k];
+            // A colour outside what a screen can show may only come back.
+            float gc = (color[k] > 1.0 && s[k] < 0.0) || (color[k] < 0.0 && s[k] > 0.0) ? 0.0 : s[k];
+            g[kCoefficients + k] = kConstant * gc;
+            for (int n = 0; n < step_.splats.z * (step_.splats.z + 2); n++) g[kCoefficients + 3 + 3 * n + k] = base[n] * gc;
+        }
+        for (int k = 0; k < 4; k++) g[6 + k] = r[k];
+        g[10] = s[3] * opacity * (1.0 - opacity);
+        for (int k = 0; k < used; k++) g[k] *= step_.pull.x;
+    }
+    // Gaussians that are not needed fade and shrink, and are then used elsewhere (Kheradmand et al. 2024).
+    g[10] += step_.pull.y * opacity * (1.0 - opacity);
+    for (int k = 0; k < 3; k++) g[3 + k] += step_.pull.z * size[k];
+
+    uint flag = at + uint(step_.splats.y) - 1u;
+    bool fresh = numbers[flag] != 0.0;
+    numbers[flag] = 0.0;
+    for (int k = 0; k < used; k++) {
+        float rate = k < 3 ? step_.rates.x : k < 6 ? step_.rates.y : k < 10 ? step_.rates.z : k == 10 ? step_.rates.w
+                   : k < 14 ? step_.colorRates.x : step_.colorRates.y;
+        vec2 m = fresh ? vec2(0.0) : means[at + uint(k)];
+        m = vec2(0.9 * m.x + 0.1 * g[k], 0.999 * m.y + 0.001 * g[k] * g[k]);
+        means[at + uint(k)] = m;
+        numbers[at + uint(k)] -= rate * m.x * step_.colorRates.z / (sqrt(m.y * step_.colorRates.w) + 1e-15);
+    }
+    // Faint ones wander, to find a better place.
+    float restless = step_.pull.w / (1.0 + exp(100.0 * (opacity - 0.005)));
+    vec3 walk = turn * (size * normalNoise(i)) * restless;
+    for (int k = 0; k < 3; k++) numbers[at + uint(k)] += walk[k];
+}

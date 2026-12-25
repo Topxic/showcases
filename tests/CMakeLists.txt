@@ -23,6 +23,11 @@ target_link_libraries(splat_tests PRIVATE showcase_common ZLIB::ZLIB)
 target_compile_definitions(splat_tests PRIVATE SAMPLE_FILE="${PROJECT_SOURCE_DIR}/splat/config/sample.spz")
 add_test(NAME splat_tests COMMAND splat_tests)
 
+add_executable(splat_train_tests splat_train_tests.cpp)
+target_link_libraries(splat_train_tests PRIVATE splat_headless)
+add_test(NAME splat_train_tests COMMAND splat_train_tests)
+set_tests_properties(splat_train_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
 # (PLR_FIXED_DT) makes animation and simulation deterministic. The quality is fixed too, else the

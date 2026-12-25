@@ -1,0 +1,74 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// How the loss changes with the ellipses: for each pair, a sum over the pixels of its tile. Follows the same loop
+// as render.comp.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(std430, set = 0, binding = 1) readonly buffer Ellipses { vec4 ellipses[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Pairs { uint pairs[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Owners { uint owners[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Picture { vec4 picture[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Wanted { vec4 wanted[]; }; // the loss by the colour of a pixel
+layout(std430, set = 0, binding = 7) buffer Slopes { float slopes[]; };
+
+// By colour (0 to 2), opacity (3), and with g the slope by opacity: g z (4, 5), g z z^T (6 to 8), where z is the
+// offset in standard deviations. All of similar size for small and large ellipses, so that sums in integers, the only
+// ones WebGPU can add atomically, lose little.
+const uint kSlopes = 9u;
+const uint kAtOnce = 28u; // pairs; 28 * 9 fits the 256 invocations that carry the sums out
+const float kOne = 32768.0;
+shared int sums[kAtOnce * kSlopes];
+
+void add(uint slot, float value) { atomicAdd(sums[slot], int(round(value * kOne))); }
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    uint own = gl_LocalInvocationIndex;
+    uint tile = gl_WorkGroupID.y * uint(step_.size.z) + gl_WorkGroupID.x;
+    uint first = ranges[tile], end = ranges[tile + 1u];
+
+    bool inside = all(lessThan(pixel, step_.size.xy));
+    vec3 behind = vec3(0.0), slope = vec3(0.0);
+    if (inside) {
+        // What is left of the pixel's colour behind the Gaussians passed so far.
+        behind = picture[pixel.y * step_.size.x + pixel.x].rgb;
+        slope = clamp(wanted[pixel.y * step_.size.x + pixel.x].rgb, -4.0, 4.0);
+    }
+    float through = inside ? 1.0 : 0.0;
+
+    for (uint start = first; start < end; start += kAtOnce) {
+        if (own < kAtOnce * kSlopes) atomicExchange(sums[own], 0);
+        memoryBarrierShared();
+        barrier();
+        for (uint n = 0u; n < kAtOnce && start + n < end && through > kOpaque; n++) {
+            uint at = 3u * owners[pairs[start + n]];
+            Ellipse e = unpackEllipse(ellipses[at], ellipses[at + 1u], ellipses[at + 2u]);
+            vec2 d = vec2(pixel) + 0.5 - e.centre;
+            vec2 z = vec2(e.whiten.x * d.x, e.whiten.y * d.x + e.whiten.z * d.y);
+            float z2 = dot(z, z);
+            if (z2 > e.reach2) continue;
+            float falloff = exp(-0.5 * z2), alpha = e.opacity * falloff;
+            behind -= through * alpha * e.color;
+            // More opacity shows more of this colour and less of everything behind it.
+            float g = falloff * dot(slope, through * e.color - behind / (1.0 - alpha));
+            uint slot = n * kSlopes;
+            add(slot, through * alpha * slope.r);
+            add(slot + 1u, through * alpha * slope.g);
+            add(slot + 2u, through * alpha * slope.b);
+            add(slot + 3u, g);
+            add(slot + 4u, g * z.x);
+            add(slot + 5u, g * z.y);
+            add(slot + 6u, g * z.x * z.x);
+            add(slot + 7u, g * z.x * z.y);
+            add(slot + 8u, g * z.y * z.y);
+            through *= 1.0 - alpha;
+        }
+        memoryBarrierShared();
+        barrier();
+        uint pair = start + own / kSlopes;
+        if (own < kAtOnce * kSlopes && pair < end)
+            slopes[pairs[pair] * kSlopes + own % kSlopes] = float(atomicAdd(sums[own], 0)) / kOne;
+    }
+}

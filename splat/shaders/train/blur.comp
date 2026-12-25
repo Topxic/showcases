@@ -1,0 +1,30 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// Averages over 11 pixels with the weights of a Gaussian, along one direction. Nothing lies outside the picture.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer In { float source[]; };
+layout(std430, set = 0, binding = 2) buffer Out { float target[]; };
+layout(std140, set = 0, binding = 3) uniform Blur {
+    ivec2 direction;
+    int channels;
+} blur;
+
+const float kWeights[6] = float[6](0.26601172, 0.21300554, 0.10936069, 0.03600077, 0.00759876, 0.00102838);
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.x, gl_WorkGroupID.y);
+    if (pixel.x >= step_.size.x) return;
+    float sums[15];
+    for (int c = 0; c < blur.channels; c++) sums[c] = 0.0;
+    for (int k = -5; k <= 5; k++) {
+        ivec2 at = pixel + k * blur.direction;
+        if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, step_.size.xy))) continue;
+        int from = (at.y * step_.size.x + at.x) * blur.channels;
+        float weight = kWeights[abs(k)];
+        for (int c = 0; c < blur.channels; c++) sums[c] += weight * source[from + c];
+    }
+    int to = (pixel.y * step_.size.x + pixel.x) * blur.channels;
+    for (int c = 0; c < blur.channels; c++) target[to + c] = sums[c];
+}

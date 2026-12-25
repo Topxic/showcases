@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// Where the pairs of each tile begin, after sorting.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Tiles { uint tiles[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Size { uint count; };
+layout(std430, set = 0, binding = 3) buffer Ranges { uint ranges[]; };
+
+void main() {
+    uint tile = gl_GlobalInvocationID.x;
+    if (tile > uint(step_.size.w)) return;
+    uint low = 0u, high = count;
+    while (low < high) {
+        uint middle = (low + high) / 2u;
+        if (tiles[middle] < tile) low = middle + 1u;
+        else high = middle;
+    }
+    ranges[tile] = low;
+}

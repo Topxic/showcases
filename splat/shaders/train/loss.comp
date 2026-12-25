@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// How the loss changes with the colour of a pixel: the absolute difference to the photo, and the structural one.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Picture { vec4 picture[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Photo { uint photo[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Structure { float structure[]; };
+layout(std430, set = 0, binding = 4) buffer Wanted { vec4 wanted[]; };
+
+void main() {
+    uint i = gl_WorkGroupID.y * uint(step_.size.x) + gl_GlobalInvocationID.x;
+    if (gl_GlobalInvocationID.x >= uint(step_.size.x)) return;
+    vec3 x = picture[i].rgb, y = unpackUnorm4x8(photo[i]).rgb;
+    vec3 slope;
+    for (uint c = 0u; c < 3u; c++) {
+        uint at = 9u * i + 3u * c;
+        slope[c] = structure[at] + 2.0 * x[c] * structure[at + 1u] + y[c] * structure[at + 2u];
+    }
+    float weight = step_.background.w;
+    wanted[i] = vec4((1.0 - weight) * sign(x - y) - weight * slope, 0.0);
+}
