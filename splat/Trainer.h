@@ -56,6 +56,8 @@ public:
     int steps() const { return step_; }
     bool finished() const { return step_ >= training_.steps && !waiting_; }
     uint32_t count() const { return count_; }
+    /// Whether numbers are on their way to the CPU for the trainer itself. It must not be destroyed until they arrive.
+    bool waiting() const { return waiting_; }
 
     /// One photo. Does nothing while the numbers are on their way to or from the CPU, which Device::poll() ends.
     bool step() {

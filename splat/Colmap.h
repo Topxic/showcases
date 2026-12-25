@@ -197,4 +197,20 @@ inline void settle(Scene& scene, float radius = 4) {
     for (glm::vec3& p : scene.points) p = scale * (turn * (p - middle));
 }
 
+/// The point that the cameras look at: the one closest to all lines through the middles of the photos.
+inline glm::vec3 lookedAt(const Scene& scene) {
+    // Lines that are almost parallel say little about the distance; the points found then decide.
+    glm::vec3 middle(0);
+    for (const glm::vec3& p : scene.points) middle += p / float(scene.points.size());
+    glm::mat3 sum(0.02f * float(scene.photos.size()));
+    glm::vec3 right = sum * middle;
+    for (const Photo& p : scene.photos) {
+        const glm::vec3 forward(p.rotation[0].z, p.rotation[1].z, p.rotation[2].z);
+        const glm::mat3 across = glm::mat3(1) - glm::outerProduct(forward, forward);
+        sum += across;
+        right += across * p.eye();
+    }
+    return glm::inverse(sum) * right;
+}
+
 } // namespace splat

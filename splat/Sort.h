@@ -35,8 +35,8 @@ public:
         sums_ = storage(kBlock, "sort sums");
 
         size_ = storage(4, "sort size");
-        const uint32_t size[4] = {count, blocks_, 0, 0};
-        device.writeBuffer(*size_, 0, std::as_bytes(std::span(size)));
+        capacity_ = count;
+        resize(device, count);
 
         const uint64_t stride = rhi::alignUp(16, device.limits().minUniformBufferOffsetAlignment);
         stride_ = uint32_t(stride);
@@ -69,6 +69,14 @@ public:
                 device, dir + names[i], std::vector<std::filesystem::path>{dir},
                 std::vector<rhi::BindGroupLayout*>{layout_.get()});
     }
+
+    /// How many keys the next record() sorts, at most capacity().
+    void resize(plr::rhi::Device& device, uint32_t count) {
+        blocks_ = (count + kBlock - 1) / kBlock;
+        const uint32_t size[4] = {count, blocks_, 0, 0};
+        device.writeBuffer(*size_, 0, std::as_bytes(std::span(size)));
+    }
+    uint32_t capacity() const { return capacity_; }
 
     plr::rhi::Buffer& keys() { return *keys_[0]; }
     plr::rhi::Buffer& values() { return *values_[0]; }
@@ -109,7 +117,7 @@ private:
 
     static constexpr uint32_t kBlock = 256, kDigits = 16; // as in shaders/sort/sort.glsl
 
-    uint32_t passCount_, blocks_ = 0, stride_ = 256;
+    uint32_t passCount_, capacity_ = 0, blocks_ = 0, stride_ = 256;
     std::unique_ptr<plr::rhi::Buffer> keys_[2], values_[2], counters_, sums_, passes_, size_;
     std::unique_ptr<plr::rhi::BindGroupLayout> layout_;
     std::unique_ptr<plr::rhi::BindGroup> groups_[2];

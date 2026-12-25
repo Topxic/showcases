@@ -1,6 +1,7 @@
 // The splat trainer: its slopes against differences of the loss, which is computed here a second time on the CPU, and
 // a small scene that it has to learn. Without an OpenGL 4.3 context the program ends with 77, which counts as skipped.
 #include "HiddenWindow.h"
+#include "LiveTraining.h"
 #include "Trainer.h"
 
 #include <cstdio>
@@ -268,6 +269,31 @@ void moves(plr::rhi::Device& device) {
     std::printf("moving: picture off by %.1f%%\n", 100 * difference / all);
     CHECK(all > 10 && difference < 0.12 * all);
 }
+
+/// An app that asks once per frame gets Gaussians on the way and the final ones at the end, also when it ends early.
+void trainsLive(plr::rhi::Device& device) {
+    Scene scene = ring(8, {48, 48});
+    for (Photo& p : scene.photos) p.pixels.assign(48 * 48, 0x4080c0);
+    scene.points = {{0, 0, 0}, {0.5f, 0.5f, 0.5f}, {-0.5f, 0, 0.5f}};
+    scene.colors.assign(3, glm::vec3(0.5f));
+    const glm::vec3 target = lookedAt(scene);
+    CHECK(glm::length(target) < 0.1f);
+    Training training;
+    training.steps = 100000;
+    training.gaussians = 50;
+    training.shDegree = 0;
+    LiveTraining live(device, SPLAT_SHADERS, scene, training);
+    int shown = 0;
+    for (int frame = 0; frame < 100000 && !live.finished(); ++frame) {
+        live.update();
+        device.poll();
+        if (live.take()) ++shown;
+        if (shown == 1) live.finishNow();
+    }
+    CHECK(live.finished() && live.idle());
+    CHECK(shown == 2);
+    CHECK(live.steps() == live.goal() && live.steps() > 0 && live.steps() < 100000);
+}
 } // namespace
 
 int main() {
@@ -275,6 +301,7 @@ int main() {
         HiddenWindow window;
         slopes(window.device());
         moves(window.device());
+        trainsLive(window.device());
         learns(window.device());
     } catch (const std::exception& e) {
         std::printf("%s\n", e.what());

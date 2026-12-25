@@ -158,7 +158,10 @@ private:
         harmonics_ = filled(std::as_bytes(std::span(sh)), "splat harmonics");
         ellipses_ = device_.createBuffer({count_ * sizeof(glm::uvec4), BufferUsage::Storage, "splat ellipses"});
         shown_ = device_.createBuffer({count_ * sizeof(uint32_t), BufferUsage::Storage, "splat shown colors"});
-        sort_ = std::make_unique<Sort>(device_, shaders_, count_);
+        // A splat in training grows. Half as much again saves building the pipelines anew each time.
+        if (!sort_ || sort_->capacity() < count_)
+            sort_ = std::make_unique<Sort>(device_, shaders_, sort_ ? std::min(count_ + count_ / 2, Sort::kMost) : count_);
+        sort_->resize(device_, count_);
 
         rhi::BindGroupDesc group;
         group.layout = projectLayout_.get();
