@@ -231,7 +231,7 @@ for (const input of root.querySelectorAll('input'))
     input.value = '';
     if (file) run(file);
   });
-$('.open').addEventListener('click', () => show('start'));
+$('.open').addEventListener('click', () => show(Module._splat_file_size() > 0 ? 'done' : 'start'));
 for (const button of root.querySelectorAll('.close')) button.addEventListener('click', () => show('open'));
 $('.another').addEventListener('click', () => fail(''));
 $('.cancel').addEventListener('click', () => {
