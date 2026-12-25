@@ -3,28 +3,44 @@
 #include "step.glsl"
 
 // Averages over 11 pixels with the weights of a Gaussian, along one direction. Nothing lies outside the picture.
+// A group does 64 pixels of a row or column. It reads each number it needs once: memory is what limits a phone.
 layout(local_size_x = 64) in;
-layout(std430, set = 0, binding = 1) readonly buffer In { float source[]; };
-layout(std430, set = 0, binding = 2) buffer Out { float target[]; };
+layout(std430, set = 0, binding = 1) readonly buffer In { vec4 source[]; };
+layout(std430, set = 0, binding = 2) buffer Out { vec4 target[]; };
 layout(std140, set = 0, binding = 3) uniform Blur {
     ivec2 direction;
-    int channels;
+    int vectors; // for each pixel, at most 4
 } blur;
 
+const int kReach = 5, kPixels = 64 + 2 * kReach;
 const float kWeights[6] = float[6](0.26601172, 0.21300554, 0.10936069, 0.03600077, 0.00759876, 0.00102838);
+shared vec4 line[kPixels * 4];
+
+int indexOf(ivec2 pixel) { return (pixel.y * step_.size.x + pixel.x) * blur.vectors; }
 
 void main() {
-    ivec2 pixel = ivec2(gl_GlobalInvocationID.x, gl_WorkGroupID.y);
-    if (pixel.x >= step_.size.x) return;
-    float sums[15];
-    for (int c = 0; c < blur.channels; c++) sums[c] = 0.0;
-    for (int k = -5; k <= 5; k++) {
-        ivec2 at = pixel + k * blur.direction;
-        if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, step_.size.xy))) continue;
-        int from = (at.y * step_.size.x + at.x) * blur.channels;
-        float weight = kWeights[abs(k)];
-        for (int c = 0; c < blur.channels; c++) sums[c] += weight * source[from + c];
+    int own = int(gl_LocalInvocationIndex), across = int(gl_WorkGroupID.y);
+    int first = int(gl_WorkGroupID.x) * 64;
+    ivec2 side = ivec2(1) - blur.direction;
+    // The 64 pixels and those within reach on both sides.
+    for (int k = own; k < kPixels; k += 64) {
+        ivec2 at = (first + k - kReach) * blur.direction + across * side;
+        bool inside = all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, step_.size.xy));
+        for (int v = 0; v < blur.vectors; v++) {
+            vec4 value = vec4(0.0);
+            if (inside) value = source[indexOf(at) + v];
+            line[k * 4 + v] = value;
+        }
     }
-    int to = (pixel.y * step_.size.x + pixel.x) * blur.channels;
-    for (int c = 0; c < blur.channels; c++) target[to + c] = sums[c];
+    memoryBarrierShared();
+    barrier();
+    ivec2 pixel = (first + own) * blur.direction + across * side;
+    if (any(greaterThanEqual(pixel, step_.size.xy))) return;
+    int to = indexOf(pixel);
+    for (int v = 0; v < blur.vectors; v++) {
+        vec4 sum = kWeights[0] * line[(own + kReach) * 4 + v];
+        for (int k = 1; k <= kReach; k++)
+            sum += kWeights[k] * (line[(own + kReach - k) * 4 + v] + line[(own + kReach + k) * 4 + v]);
+        target[to + v] = sum;
+    }
 }

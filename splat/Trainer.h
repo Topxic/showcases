@@ -198,8 +198,8 @@ private:
         picture_ = storage(pixels * 4, "picture");
         photo_ = storage(pixels, "photo");
         wanted_ = storage(pixels * 4, "slopes of the picture");
-        moments_[0] = storage(pixels * 15, "moments");
-        moments_[1] = storage(pixels * 15, "moments");
+        moments_[0] = storage(pixels * 16, "moments");
+        moments_[1] = storage(pixels * 16, "moments");
         groups_ = device_.createBuffer({48, BufferUsage::Storage | BufferUsage::Indirect, "groups for the pairs"});
 
         byDepth_ = std::make_unique<Sort>(device_, shaders_, most);
@@ -217,7 +217,7 @@ private:
         makeMoments_ = program("moments.comp", {in(*picture_), in(*photo_), out(*moments_[0])});
         structure_ = program("structure.comp", {in(*moments_[0]), out(*moments_[1])});
         for (int i = 0; i < 4; ++i) { // across and down, for the moments and then for the slopes of the similarity
-            const int32_t block[4] = {i % 2 == 0, i % 2, i < 2 ? 15 : 9, 0};
+            const int32_t block[4] = {i % 2 == 0, i % 2, i < 2 ? 4 : 3, 0};
             blurBlock_[i] = device_.createBuffer({16, BufferUsage::Uniform | BufferUsage::CopyDst, "blur"});
             device_.writeBuffer(*blurBlock_[i], 0, std::as_bytes(std::span(block)));
             const int from = (i == 1 || i == 2) ? 1 : 0;
@@ -284,7 +284,7 @@ private:
     int halfSteps() const { return int(training_.half * float(training_.steps)); }
 
     void record(plr::rhi::ComputePass& pass, glm::uvec2 size, Part last) {
-        const uint32_t groups = (training_.gaussians + 63) / 64, row = (size.x + 63) / 64;
+        const uint32_t groups = (training_.gaussians + 63) / 64, row = (size.x + 63) / 64, column = (size.y + 63) / 64;
         const uint32_t across = (size.x + kTile - 1) / kTile, down = (size.y + kTile - 1) / kTile;
         run(pass, project_, groups);
         byDepth_->record(pass);
@@ -301,10 +301,10 @@ private:
         if (last == Part::Render) return;
         run(pass, makeMoments_, row, size.y);
         run(pass, blur_[0], row, size.y);
-        run(pass, blur_[1], row, size.y);
+        run(pass, blur_[1], column, size.x);
         run(pass, structure_, row, size.y);
         run(pass, blur_[2], row, size.y);
-        run(pass, blur_[3], row, size.y);
+        run(pass, blur_[3], column, size.x);
         run(pass, loss_, row, size.y);
         if (last == Part::Compare) return;
         run(pass, backward_, across, down);
