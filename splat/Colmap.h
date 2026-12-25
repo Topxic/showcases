@@ -28,6 +28,31 @@ struct Photo {
     glm::vec2 focal{1}, centre{0}; // in pixels
 
     glm::vec3 eye() const { return -translation * rotation; }
+
+    /// The same photo with half as many pixels in each direction.
+    Photo half() const {
+        Photo h;
+        h.name = name;
+        h.size = glm::max(size / 2u, 1u);
+        h.rotation = rotation;
+        h.translation = translation;
+        h.focal = 0.5f * focal;
+        h.centre = 0.5f * centre;
+        h.pixels.resize(size_t(h.size.x) * h.size.y);
+        for (uint32_t y = 0; y < h.size.y; ++y)
+            for (uint32_t x = 0; x < h.size.x; ++x) {
+                const uint32_t right = std::min(2 * x + 1, size.x - 1), below = std::min(2 * y + 1, size.y - 1);
+                const uint32_t four[4] = {pixels[2 * y * size.x + 2 * x], pixels[2 * y * size.x + right],
+                                          pixels[below * size.x + 2 * x], pixels[below * size.x + right]};
+                uint32_t& mean = h.pixels[y * h.size.x + x] = 0;
+                for (int shift = 0; shift < 24; shift += 8) {
+                    uint32_t sum = 2;
+                    for (const uint32_t c : four) sum += (c >> shift) & 255u;
+                    mean |= (sum / 4) << shift;
+                }
+            }
+        return h;
+    }
 };
 
 /// What a trainer starts from: photos, and points that COLMAP found on the surfaces.

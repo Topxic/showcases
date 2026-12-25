@@ -51,6 +51,7 @@ int train(int argc, char** argv) {
     if (options.contains("steps")) training.steps = std::stoi(options["steps"]);
     if (options.contains("gaussians")) training.gaussians = uint32_t(std::stoul(options["gaussians"]));
     if (options.contains("degree")) training.shDegree = std::clamp(std::stoi(options["degree"]), 0, 3);
+    if (options.contains("half")) training.half = std::clamp(std::stof(options["half"]), 0.f, 1.f);
     const int hold = std::stoi(options["hold"]), report = std::max(1, std::stoi(options["report"]));
 
     std::vector<Colmap::Lens> lenses;

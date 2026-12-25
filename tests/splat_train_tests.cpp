@@ -39,8 +39,7 @@ struct TrainerTest { // a friend of the trainer
         t.writeStep(photo);
         auto encoder = t.device_.createCommandEncoder();
         auto pass = encoder->beginComputePass();
-        t.recordPicture(*pass, photo.size);
-        t.recordSlopes(*pass, photo.size);
+        t.record(*pass, photo.size, Trainer::Part::Update);
         pass->end();
         t.device_.submit(*encoder);
         const std::vector<float> means = read(t.device_, *t.means_, size_t(t.count_) * size_t(t.stride_) * 2);

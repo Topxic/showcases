@@ -27,6 +27,7 @@ struct Training {
     int steps = 7000;
     uint32_t gaussians = 200000; // the memory for them is taken at the start
     int shDegree = 2;
+    float half = 0;              // part of the steps, at the start, with photos of half the size
     float structure = 0.2f;      // weight of the structural difference (SSIM) in the loss
     float faintest = 1 / 255.f;  // opacity that is still drawn
     uint32_t seed = 1;
@@ -49,6 +50,8 @@ public:
         glm::vec3 middle(0);
         for (const Photo& p : scene.photos) middle += p.eye() / float(scene.photos.size());
         for (const Photo& p : scene.photos) extent_ = std::max(extent_, 1.1f * glm::distance(p.eye(), middle));
+        if (halfSteps() > 0)
+            for (const Photo& p : scene.photos) halves_.push_back(p.half());
         build();
         begin();
     }
@@ -68,14 +71,13 @@ public:
             std::shuffle(order_.begin(), order_.end(), random_);
             next_ = 0;
         }
-        const Photo& photo = scene_.photos[order_[next_++]];
+        const Photo& photo = (step_ < halfSteps() ? halves_ : scene_.photos)[order_[next_++]];
         ++step_;
         device_.writeBuffer(*photo_, 0, std::as_bytes(std::span(photo.pixels)));
         writeStep(photo);
         auto encoder = device_.createCommandEncoder();
         auto pass = encoder->beginComputePass();
-        recordPicture(*pass, photo.size);
-        recordSlopes(*pass, photo.size);
+        record(*pass, photo.size, Part::Update);
         pass->end();
         device_.submit(*encoder);
         if (step_ % kReview == 0 && step_ >= training_.steps / 20 && step_ <= training_.steps * 17 / 20) review();
@@ -87,7 +89,7 @@ public:
         writeStep(camera);
         auto encoder = device_.createCommandEncoder();
         auto pass = encoder->beginComputePass();
-        recordPicture(*pass, camera.size);
+        record(*pass, camera.size, Part::Render);
         pass->end();
         device_.submit(*encoder);
         device_.readBufferAsync(*picture_, 0, uint64_t(camera.size.x) * camera.size.y * sizeof(glm::vec4),
@@ -104,6 +106,20 @@ public:
                                     std::memcpy(n.data(), bytes.data(), bytes.size());
                                     done(cloudOf(n));
                                 });
+    }
+
+    /// What a step consists of, in this order.
+    enum class Part { Project, Pairs, SortPairs, Render, Compare, Slopes, Update };
+
+    /// Does the work of a step up to `last`, to measure how long it takes. Only for when the training is over.
+    void rehearse(Part last) {
+        const Photo& photo = scene_.photos.front();
+        writeStep(photo);
+        auto encoder = device_.createCommandEncoder();
+        auto pass = encoder->beginComputePass();
+        record(*pass, photo.size, last);
+        pass->end();
+        device_.submit(*encoder);
     }
 
     /// Pairs of a Gaussian and a tile in the last picture; more than kMostPairs do not fit.
@@ -265,22 +281,24 @@ private:
         device_.writeBuffer(*stepBlock_, 0, std::as_bytes(std::span(&b, 1)));
     }
 
-    void recordPicture(plr::rhi::ComputePass& pass, glm::uvec2 size) {
-        const uint32_t groups = (training_.gaussians + 63) / 64;
+    int halfSteps() const { return int(training_.half * float(training_.steps)); }
+
+    void record(plr::rhi::ComputePass& pass, glm::uvec2 size, Part last) {
+        const uint32_t groups = (training_.gaussians + 63) / 64, row = (size.x + 63) / 64;
         const uint32_t across = (size.x + kTile - 1) / kTile, down = (size.y + kTile - 1) / kTile;
         run(pass, project_, groups);
         byDepth_->record(pass);
+        if (last == Part::Project) return;
         run(pass, countTiles_, groups);
         offsets_->record(pass);
         run(pass, expand_, groups);
         run(pass, size_, 1);
+        if (last == Part::Pairs) return;
         byTile_->recordIndirect(pass, *groups_);
         run(pass, findRanges_, (across * down + 64) / 64);
+        if (last == Part::SortPairs) return;
         run(pass, render_, across, down);
-    }
-
-    void recordSlopes(plr::rhi::ComputePass& pass, glm::uvec2 size) {
-        const uint32_t row = (size.x + 63) / 64;
+        if (last == Part::Render) return;
         run(pass, makeMoments_, row, size.y);
         run(pass, blur_[0], row, size.y);
         run(pass, blur_[1], row, size.y);
@@ -288,7 +306,9 @@ private:
         run(pass, blur_[2], row, size.y);
         run(pass, blur_[3], row, size.y);
         run(pass, loss_, row, size.y);
-        run(pass, backward_, (size.x + kTile - 1) / kTile, (size.y + kTile - 1) / kTile);
+        if (last == Part::Compare) return;
+        run(pass, backward_, across, down);
+        if (last == Part::Slopes) return;
         run(pass, update_, (count_ + 63) / 64);
     }
 
@@ -381,6 +401,7 @@ private:
     glm::uvec2 largest_{0};
     float extent_ = 1; // how far the cameras are apart
     bool waiting_ = false;
+    std::vector<Photo> halves_;   // the photos in half the size
     std::vector<uint32_t> order_; // of the photos
     size_t next_ = 0;
 

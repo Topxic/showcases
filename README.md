@@ -39,7 +39,7 @@ With WebGPU the web build of `splat` offers "Make one from your video". `splat/w
 cameras with COLMAP ([colmap-wasm](https://www.npmjs.com/package/colmap-wasm), pinned in `splat/web/package-lock.json`) and
 hands both to the trainer in the app, which shows the splat while it improves. The video stays on the device. The bundle's
 part of this is the folder `splat.make`. `?report` shows the timings, and `?frames=`, `?cameraSize=`, `?trainSize=`,
-`?gaussians=`, `?steps=` and `?degree=` replace numbers of the chosen quality.
+`?gaussians=`, `?steps=`, `?degree=` and `?half=` replace numbers of the chosen quality.
 
 ### Training splats
 

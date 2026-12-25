@@ -25,6 +25,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -120,7 +121,7 @@ public:
     }
 
     void onRender() override {
-        if (paused_) return;
+        if (paused_ || (training_ && !changed())) return;
         auto encoder = device_->createCommandEncoder();
         viewer_->prepare(*encoder, camera_, viewport_,
                          {properties_.get<float>("splatSize"), properties_.get<int>("shDegree")});
@@ -140,9 +141,18 @@ private:
         if (!cloud || cloud->size() == 0) return;
         const splat::Packed splats = splat::pack(*cloud);
         viewer_->show(splats);
+        shown_.reset();
         if (!training_->finished()) return;
         made_ = splat::writeSpz(splats);
         setSizes(splats, made_.size());
+    }
+
+    /// Whether the next picture differs from the last one. If not, the training gets the time that drawing it takes.
+    bool changed() {
+        const Shown now{camera_.viewMatrix(), viewport_, properties_.get<float>("splatSize"), properties_.get<int>("shDegree")};
+        if (shown_ == now) return false;
+        shown_ = now;
+        return true;
     }
 
     void setSizes(const splat::Packed& splats, size_t fileBytes) {
@@ -244,6 +254,15 @@ private:
     std::unique_ptr<splat::Viewer> viewer_;
     ui::FileDialog dialog_;
 
+    struct Shown {
+        glm::mat4 view;
+        glm::uvec2 viewport;
+        float size;
+        int shDegree;
+        bool operator==(const Shown&) const = default;
+    };
+    std::optional<Shown> shown_; // the last picture, while training
+
     struct Picture {
         glm::uvec2 size;
         std::vector<uint32_t> pixels;
@@ -276,16 +295,23 @@ EMSCRIPTEN_KEEPALIVE void splat_picture(const char* name, uint32_t width, uint32
     theApp->addPicture(name, {width, height}, pixels);
 }
 EMSCRIPTEN_KEEPALIVE void splat_pause(int paused) { theApp->pause(paused != 0); }
-EMSCRIPTEN_KEEPALIVE void splat_train(const char* folder, int steps, uint32_t gaussians, int shDegree) {
+EMSCRIPTEN_KEEPALIVE void splat_train(const char* folder, int steps, uint32_t gaussians, int shDegree, float half) {
     splat::Training training;
     training.steps = steps;
     training.gaussians = gaussians;
     training.shDegree = shDegree;
+    training.half = half;
     theApp->train(folder, training);
 }
 EMSCRIPTEN_KEEPALIVE int splat_steps() { return theApp->training() ? theApp->training()->steps() : 0; }
 EMSCRIPTEN_KEEPALIVE int splat_finished() { return theApp->training() && theApp->training()->finished(); }
 EMSCRIPTEN_KEEPALIVE uint32_t splat_count() { return theApp->training() ? theApp->training()->count() : 0; }
+EMSCRIPTEN_KEEPALIVE void splat_measure() {
+    if (theApp->training()) theApp->training()->measure();
+}
+EMSCRIPTEN_KEEPALIVE double splat_measured(int part) {
+    return theApp->training() ? theApp->training()->secondsUpTo(splat::Trainer::Part(part)) : 0;
+}
 EMSCRIPTEN_KEEPALIVE void splat_finish_now() {
     if (theApp->training()) theApp->training()->finishNow();
 }

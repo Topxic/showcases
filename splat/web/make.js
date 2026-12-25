@@ -9,9 +9,9 @@ const { Module } = globalThis;
 
 // frames: photos taken from the video. cameraSize, trainSize: their longer side, in pixels.
 const QUALITY = {
-  low: { frames: 80, cameraSize: 1280, trainSize: 640, gaussians: 60_000, steps: 3000, degree: 1 },
-  medium: { frames: 100, cameraSize: 1280, trainSize: 800, gaussians: 120_000, steps: 5000, degree: 2 },
-  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2 },
+  low: { frames: 80, cameraSize: 1280, trainSize: 640, gaussians: 60_000, steps: 3000, degree: 1, half: 0.5 },
+  medium: { frames: 100, cameraSize: 1280, trainSize: 800, gaussians: 120_000, steps: 5000, degree: 2, half: 0.5 },
+  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2, half: 0.5 },
 };
 // Safari does not say how much memory there is, and each worker needs a lot.
 const WORKERS = phone ? Math.min(navigator.deviceMemory >= 6 ? 4 : 2, defaultWorkers()) : defaultWorkers();
@@ -172,6 +172,16 @@ function trained(steps, signal) {
   });
 }
 
+/** How long each part of a training step takes, for the report. */
+async function partTimes() {
+  const parts = ['project', 'pairs', 'sort', 'render', 'compare', 'slopes', 'update'];
+  const last = performance.now() + 20_000;
+  Module._splat_measure();
+  while (!Module._splat_measured(parts.length - 1) && performance.now() < last) await new Promise((ok) => setTimeout(ok, 100));
+  const upTo = parts.map((_, i) => 1000 * Module._splat_measured(i));
+  return `Parts of a step in ms: ${parts.map((name, i) => `${name} ${(upTo[i] - (upTo[i - 1] ?? 0)).toFixed(1)}`).join(', ')}`;
+}
+
 let abort;
 async function run(file) {
   const quality = { ...QUALITY[$('select').value] };
@@ -199,7 +209,8 @@ async function run(file) {
     await drawn();
     const size = await handOver(video, cameras, quality.trainSize);
     if (signal.aborted) throw cancelled();
-    Module.ccall('splat_train', null, ['string', 'number', 'number', 'number'], ['/video', quality.steps, quality.gaussians, quality.degree]);
+    Module.ccall('splat_train', null, ['string', 'number', 'number', 'number', 'number'],
+      ['/video', quality.steps, quality.gaussians, quality.degree, quality.half]);
     Module._splat_pause(0);
     $('.enough').hidden = false;
     const { done, seconds } = await trained(quality.steps, signal);
@@ -208,6 +219,7 @@ async function run(file) {
       `Training: ${done} steps at ${size} in ${seconds.toFixed(1)} s, ${(done / seconds).toFixed(1)} a second, ${Module._splat_count()} Gaussians`,
       `Total: ${total.toFixed(1)} s, file ${(Module._splat_file_size() / 1e6).toFixed(2)} MB`,
     );
+    if (query.has('report')) report.push(await partTimes());
     $('.summary').textContent = `Your splat is ready. It took ${minutes(total)} and is ${(Module._splat_file_size() / 1e6).toFixed(1)} MB in size.`;
     show('done');
   } catch (e) {

@@ -47,6 +47,15 @@ public:
     void stop() { stopped_ = true; }
     bool idle() const { return running_ == 0 && !reading_ && !trainer_.waiting(); }
 
+    /// Finds out how long the parts of a step take. Only after finished().
+    void measure() {
+        if (partSeconds_.empty()) rehearse(0);
+    }
+    /// Seconds for the work up to a part, or 0 if that is not known yet.
+    double secondsUpTo(Trainer::Part part) const {
+        return size_t(part) < partSeconds_.size() ? partSeconds_[size_t(part)] : 0;
+    }
+
     const Scene& scene() const { return scene_; }
 
 private:
@@ -54,6 +63,17 @@ private:
     static constexpr double kPiece = 0.04; // seconds; longer pieces make the page stutter
 
     static double seconds(Clock::time_point since) { return std::chrono::duration<double>(Clock::now() - since).count(); }
+
+    void rehearse(int part) {
+        constexpr int kTimes = 6;
+        for (int i = 0; i < kTimes; ++i) trainer_.rehearse(Trainer::Part(part));
+        ++running_;
+        device_.readBufferAsync(trainer_.pairCount(), 0, 4, [this, part, start = Clock::now()](std::span<const std::byte>) {
+            --running_;
+            partSeconds_.push_back(seconds(start) / kTimes);
+            if (part < int(Trainer::Part::Update) && !stopped_) rehearse(part + 1);
+        });
+    }
 
     void begin() {
         int done = 0;
@@ -75,6 +95,7 @@ private:
     int goal_;
     Trainer trainer_;
     std::optional<Cloud> cloud_;
+    std::vector<double> partSeconds_;
     int running_ = 0, pieceSize_ = 1, pieces_ = 0;
     bool reading_ = false, lastShown_ = false, stopped_ = false;
     Clock::time_point began_ = Clock::now(), shown_ = began_, ended_ = began_;
