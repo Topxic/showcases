@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+
+// How often each digit occurs in a block of keys.
+layout(local_size_x = 256) in;
+shared uint found[kDigits * kBlock / 16u];
+
+void main() {
+    // Sixteen invocations share a digit's row, so that nothing has to be counted atomically.
+    uint block = gl_WorkGroupID.x, i = gl_LocalInvocationID.x;
+    uint digit = i % kDigits, part = i / kDigits;
+    uint n = 0u;
+    for (uint k = part * 16u; k < part * 16u + 16u; k++) {
+        uint at = block * kBlock + k;
+        if (at < pass_.count && digitOf(keysIn[at]) == digit) n++;
+    }
+    found[i] = n;
+    memoryBarrierShared();
+    barrier();
+    if (part != 0u) return;
+    uint sum = 0u;
+    for (uint p = 0u; p < 16u; p++) sum += found[p * kDigits + digit];
+    counters[digit * pass_.blocks + block] = sum;
+}

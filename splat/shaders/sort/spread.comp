@@ -1,0 +1,14 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+#include "prefix.glsl"
+
+// What comes before each group of counters. One workgroup is enough for a million keys.
+layout(local_size_x = 256) in;
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    bool used = i * kBlock < kDigits * pass_.blocks;
+    uint before = prefixSum(i, used ? sums[i] : 0u);
+    if (used) sums[i] = before;
+}

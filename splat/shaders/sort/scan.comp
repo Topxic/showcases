@@ -1,0 +1,14 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+#include "prefix.glsl"
+
+// Turns the counters into places: how many keys come before those of a digit in a block.
+layout(local_size_x = 256) in;
+
+void main() {
+    uint at = gl_GlobalInvocationID.x;
+    bool used = at < kDigits * pass_.blocks;
+    uint before = prefixSum(gl_LocalInvocationID.x, used ? counters[at] : 0u);
+    if (used) counters[at] = sums[gl_WorkGroupID.x] + before;
+}

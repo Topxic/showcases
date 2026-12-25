@@ -1,0 +1,90 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "view.glsl"
+#include "project.glsl"
+
+// Once per Gaussian and frame: unpacks it, finds its ellipse and colour for this view, and its sort key.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Geometry { uvec4 geometry[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Colors { uint colors[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Harmonics { uint harmonics[]; };
+layout(std430, set = 0, binding = 4) buffer Ellipses { uvec4 ellipses[]; }; // xy: centre, z, w: axes
+layout(std430, set = 0, binding = 5) buffer Shown { uint shown[]; };
+layout(std430, set = 0, binding = 6) buffer Keys { uint keys[]; };
+layout(std430, set = 0, binding = 7) buffer Order { uint order[]; };
+
+const uint kCulled = 65535u;
+
+vec4 unpackRotation(uint bits) {
+    uint largest = bits >> 30;
+    vec4 q = vec4(0.0);
+    for (int k = 3; k >= 0; k--) {
+        if (uint(k) == largest) continue;
+        q[k] = float(bits & 511u) * (0.70710678 / 511.0) * ((bits & 512u) != 0u ? -1.0 : 1.0);
+        bits >>= 10;
+    }
+    q[largest] = sqrt(max(0.0, 1.0 - dot(q, q)));
+    return q;
+}
+
+float harmonicByte(uint at) { return (float((harmonics[at >> 2] >> (8u * (at & 3u))) & 255u) - 128.0) / 128.0; }
+
+/// The part of the colour that depends on the direction `d` from the camera.
+vec3 viewDependent(uint i, vec3 d) {
+    int stored = view.splats.y * (view.splats.y + 2);
+    int used = view.splats.z * (view.splats.z + 2);
+    if (used == 0) return vec3(0.0);
+    float b[15];
+    b[0] = -0.48860251 * d.y;
+    b[1] = 0.48860251 * d.z;
+    b[2] = -0.48860251 * d.x;
+    if (used > 3) {
+        b[3] = 1.09254843 * d.x * d.y;
+        b[4] = -1.09254843 * d.y * d.z;
+        b[5] = 0.31539157 * (3.0 * d.z * d.z - 1.0);
+        b[6] = -1.09254843 * d.x * d.z;
+        b[7] = 0.54627422 * (d.x * d.x - d.y * d.y);
+    }
+    if (used > 8) {
+        b[8] = -0.59004359 * d.y * (3.0 * d.x * d.x - d.y * d.y);
+        b[9] = 2.89061144 * d.x * d.y * d.z;
+        b[10] = -0.45704580 * d.y * (5.0 * d.z * d.z - 1.0);
+        b[11] = 0.37317633 * d.z * (5.0 * d.z * d.z - 3.0);
+        b[12] = -0.45704580 * d.x * (5.0 * d.z * d.z - 1.0);
+        b[13] = 1.44530572 * d.z * (d.x * d.x - d.y * d.y);
+        b[14] = -0.59004359 * d.x * (d.x * d.x - 3.0 * d.y * d.y);
+    }
+    vec3 sum = vec3(0.0);
+    uint start = i * uint(3 * stored);
+    for (int s = 0; s < used; s++) {
+        uint at = start + uint(3 * s);
+        sum += b[s] * vec3(harmonicByte(at), harmonicByte(at + 1u), harmonicByte(at + 2u));
+    }
+    return sum;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(view.splats.x)) return;
+    uvec4 g = geometry[i];
+    vec3 position = vec3(ivec3(g.xyz << 8) >> 8) * view.depth.w;
+    vec3 size = exp(vec3(g.xyz >> 24) / 16.0 - 10.0) * view.depth.z;
+    mat3 shape = rotationMatrix(unpackRotation(g.w));
+    shape[0] *= size.x;
+    shape[1] *= size.y;
+    shape[2] *= size.z;
+    vec4 color = unpackUnorm4x8(colors[i]);
+
+    order[i] = i;
+    Ellipse e = project(position, shape, color.a);
+    if (e.depth == 0.0) {
+        keys[i] = kCulled;
+        shown[i] = 0u;
+        return;
+    }
+    // DepthOrder.h does the same on the CPU.
+    keys[i] = kCulled - 1u - min(uint(log(e.depth / view.depth.x) * view.depth.y), kCulled - 1u);
+    ellipses[i] = uvec4(floatBitsToUint(e.centre), packHalf2x16(e.axes[0]), packHalf2x16(e.axes[1]));
+    vec3 rgb = (color.rgb - 0.5) * (0.28209479 / 0.15) + 0.5 + viewDependent(i, normalize(position - view.eye.xyz));
+    shown[i] = packUnorm4x8(vec4(clamp(rgb, 0.0, 1.0), color.a));
+}

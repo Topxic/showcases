@@ -1,0 +1,14 @@
+{
+    "low": {
+        "shDegree": 0,
+        "renderScale": 0.7
+    },
+    "medium": {
+        "shDegree": 1,
+        "renderScale": 1.0
+    },
+    "high": {
+        "shDegree": 3,
+        "renderScale": 1.0
+    }
+}
