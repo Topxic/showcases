@@ -8,7 +8,7 @@ layout(local_size_x = 256) in;
 
 void main() {
     uint i = gl_LocalInvocationID.x;
-    bool used = i * kBlock < kDigits * pass_.blocks;
+    bool used = i * kBlock < kDigits * size_.blocks;
     uint before = prefixSum(i, used ? sums[i] : 0u);
     if (used) sums[i] = before;
 }

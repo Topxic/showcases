@@ -166,7 +166,7 @@ private:
                          {4, ellipses_.get()}, {5, shown_.get()},    {6, &sort_->keys()}, {7, &sort_->values()}};
         projectGroup_ = device_.createBindGroup(group);
         group.layout = drawLayout_.get();
-        group.entries = {{0, view_.get()}, {1, ellipses_.get()}, {2, shown_.get()}, {3, &sort_->values()}};
+        group.entries = {{0, view_.get()}, {1, ellipses_.get()}, {2, shown_.get()}, {3, &sort_->sortedValues()}};
         drawGroup_ = device_.createBindGroup(group);
     }
 

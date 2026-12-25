@@ -13,7 +13,7 @@ void main() {
     uint n = 0u;
     for (uint k = part * 16u; k < part * 16u + 16u; k++) {
         uint at = block * kBlock + k;
-        if (at < pass_.count && digitOf(keysIn[at]) == digit) n++;
+        if (at < size_.count && digitOf(keysIn[at]) == digit) n++;
     }
     found[i] = n;
     memoryBarrierShared();
@@ -21,5 +21,5 @@ void main() {
     if (part != 0u) return;
     uint sum = 0u;
     for (uint p = 0u; p < 16u; p++) sum += found[p * kDigits + digit];
-    counters[digit * pass_.blocks + block] = sum;
+    counters[digit * size_.blocks + block] = sum;
 }

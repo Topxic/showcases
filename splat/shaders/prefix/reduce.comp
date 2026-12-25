@@ -1,0 +1,15 @@
+#version 450
+
+// The sum of every block of 256 numbers.
+layout(local_size_x = 64) in;
+layout(std140, set = 0, binding = 0) uniform Level { uint count; } level;
+layout(std430, set = 0, binding = 1) readonly buffer Data { uint data[]; };
+layout(std430, set = 0, binding = 2) buffer Sums { uint sums[]; };
+
+void main() {
+    uint block = gl_GlobalInvocationID.x;
+    if (block * 256u >= level.count) return;
+    uint sum = 0u;
+    for (uint k = block * 256u; k < min(block * 256u + 256u, level.count); k++) sum += data[k];
+    sums[block] = sum;
+}

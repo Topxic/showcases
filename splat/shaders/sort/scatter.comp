@@ -10,7 +10,7 @@ shared uvec4 earlier[kBlock];
 void main() {
     uint block = gl_WorkGroupID.x, i = gl_LocalInvocationID.x;
     uint at = block * kBlock + i;
-    bool used = at < pass_.count;
+    bool used = at < size_.count;
     uint key = used ? keysIn[at] : 0u;
     uint digit = digitOf(key);
 
@@ -31,7 +31,7 @@ void main() {
         barrier();
     }
     if (!used) return;
-    uint to = counters[digit * pass_.blocks + block] + ((earlier[i][digit >> 2] >> (8u * (digit & 3u))) & 255u);
+    uint to = counters[digit * size_.blocks + block] + ((earlier[i][digit >> 2] >> (8u * (digit & 3u))) & 255u);
     keysOut[to] = key;
     valuesOut[to] = valuesIn[at];
 }

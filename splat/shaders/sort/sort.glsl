@@ -5,10 +5,12 @@ const uint kBlock = 256u; // keys that one workgroup handles, and counters that 
 const uint kDigits = 16u;
 
 layout(std140, set = 0, binding = 0) uniform Pass {
-    uint count;  // keys
-    uint shift;  // of the digit that this pass sorts by
-    uint blocks; // of keys
+    uint shift; // of the digit that this pass sorts by
 } pass_;
+layout(std430, set = 0, binding = 7) readonly buffer Size {
+    uint count;  // keys
+    uint blocks; // of keys
+} size_;
 layout(std430, set = 0, binding = 1) buffer KeysIn { uint keysIn[]; };
 layout(std430, set = 0, binding = 2) buffer ValuesIn { uint valuesIn[]; };
 layout(std430, set = 0, binding = 3) buffer KeysOut { uint keysOut[]; };

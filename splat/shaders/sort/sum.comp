@@ -6,7 +6,7 @@
 layout(local_size_x = 64) in;
 
 void main() {
-    uint group = gl_GlobalInvocationID.x, all = kDigits * pass_.blocks;
+    uint group = gl_GlobalInvocationID.x, all = kDigits * size_.blocks;
     if (group * kBlock >= all) return;
     uint sum = 0u;
     for (uint k = 0u; k < kBlock; k++) {
