@@ -54,9 +54,9 @@ root.innerHTML = `
   </section>
   <section class="done" hidden>
     <p class="summary" role="status"></p>
-    <div class="row"><button type="button" class="main download">Download</button><button type="button" class="another">Another video</button></div>
+    <div class="row"><button type="button" class="main download">Download</button><button type="button" class="another">Another video</button><button type="button" class="close">Close</button></div>
   </section>
-  <section class="report" hidden><pre></pre><button type="button" class="copy">Copy the report</button></section>`;
+  <section class="report" hidden><button type="button" class="copy">Copy the report</button><details><summary>Show it</summary><pre></pre></details></section>`;
 document.body.append(root);
 const $ = (selector) => root.querySelector(selector);
 // The app listens to the whole page.
@@ -232,7 +232,7 @@ for (const input of root.querySelectorAll('input'))
     if (file) run(file);
   });
 $('.open').addEventListener('click', () => show('start'));
-$('.close').addEventListener('click', () => show('open'));
+for (const button of root.querySelectorAll('.close')) button.addEventListener('click', () => show('open'));
 $('.another').addEventListener('click', () => fail(''));
 $('.cancel').addEventListener('click', () => {
   abort.abort();

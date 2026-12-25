@@ -14,6 +14,7 @@
 #make input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 #make progress { width: 100%; height: 8px; display: block; margin: .5rem 0; }
 #make pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; font-size: .75rem; margin: .5rem 0; }
+#make summary { cursor: pointer; padding: .6rem 0 .2rem; }
 #make .bad { color: #ffab99; }
 /* As plr::ui::compact(): there the panels hide behind a button at the bottom, and the scene fills the screen. */
 @media (max-width: 499px), (max-height: 499px), (hover: none) and (pointer: coarse) {
