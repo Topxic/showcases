@@ -1,9 +1,12 @@
 // The splat app without a window: SPZ files there and back, and the order from back to front.
+#include "Colmap.h"
 #include "DepthOrder.h"
 #include "Splats.h"
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 
@@ -123,9 +126,79 @@ void backToFront() {
     CHECK(std::all_of(seen.begin(), seen.end(), [](int n) { return n == 1; }));
     CHECK(keys(-1) == kCulled && keys(1e9f) == 0 && keys(0.11f) < kCulled && keys(0.11f) > keys(70));
 }
+
+/// The three files of a COLMAP folder with one camera of model OPENCV, one photo and two points.
+void colmapFolder() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "splat_tests_colmap";
+    std::filesystem::create_directories(dir);
+    const auto write = [&](const char* name, const auto&... values) {
+        std::ofstream file(dir / name, std::ios::binary);
+        (file.write(reinterpret_cast<const char*>(&values), sizeof(values)), ...);
+    };
+    const double k[8] = {100, 110, 40, 30, 0.1, -0.02, 0.003, -0.001};
+    write("cameras.bin", uint64_t(1), int32_t(7), int32_t(4), uint64_t(80), uint64_t(60), k);
+    const double pose[7] = {std::sqrt(0.5), 0, std::sqrt(0.5), 0, 1, 2, 3}; // a quarter turn around y
+    const char name[6] = "a.jpg", seen[24] = {};
+    write("images.bin", uint64_t(1), int32_t(3), pose, int32_t(7), name, uint64_t(1), seen);
+    const double a[3] = {1, 2, 3}, b[3] = {-1, 0, 5}, error = 0;
+    const uint8_t red[3] = {255, 0, 0}, track[8] = {};
+    write("points3D.bin", uint64_t(2), uint64_t(1), a, red, error, uint64_t(1), track, uint64_t(2), b, red, error, uint64_t(0));
+
+    std::vector<Colmap::Lens> lenses;
+    Scene scene = Colmap::read(dir, lenses);
+    CHECK(scene.photos.size() == 1 && scene.points.size() == 2 && lenses.size() == 1);
+    CHECK(scene.photos[0].name == "a.jpg" && scene.colors[1] == glm::vec3(1, 0, 0) && scene.points[1] == glm::vec3(-1, 0, 5));
+    CHECK(glm::length(scene.photos[0].rotation * glm::vec3(0, 0, 1) - glm::vec3(1, 0, 0)) < 1e-6f);
+    CHECK(glm::length(scene.photos[0].rotation * scene.photos[0].eye() + scene.photos[0].translation) < 1e-5f);
+
+    // A photo of half the size that shows where each pixel is, straightened: looks up where the lens put a direction.
+    std::vector<uint32_t> pixels(40 * 30);
+    for (uint32_t i = 0; i < pixels.size(); ++i) pixels[i] = (i % 40 * 6) | (i / 40 * 8) << 8;
+    Colmap::setPicture(scene.photos[0], lenses[0], {40, 30}, pixels);
+    const Photo& p = scene.photos[0];
+    CHECK(p.focal == glm::vec2(50, 55) && p.centre == glm::vec2(20, 15));
+    const double x = (32.5 - 20) / 50, y = (24.5 - 15) / 55, r = x * x + y * y, radial = 1 + 0.1 * r - 0.02 * r * r;
+    const double u = 50 * (x * radial + 2 * 0.003 * x * y - 0.001 * (r + 2 * x * x)) + 19.5;
+    const double v = 55 * (y * radial + 0.003 * (r + 2 * y * y) - 2 * 0.001 * x * y) + 14.5;
+    const uint32_t c = p.pixels[24 * 40 + 32];
+    CHECK(std::abs(double(c & 255) - 6 * u) <= 0.51 && std::abs(double((c >> 8) & 255) - 8 * v) <= 0.51);
+
+    std::filesystem::resize_file(dir / "points3D.bin", 60);
+    CHECK(errorOf([&] { Colmap::read(dir, lenses); }) == "points3D.bin ends too early");
+    std::filesystem::remove_all(dir);
+}
+
+/// Afterwards the cameras stand upright around the origin, and every point is still where it was in the photos.
+void settled() {
+    Scene scene;
+    const glm::mat3 tilt = glm::mat3_cast(glm::normalize(glm::quat(0.8f, 0.3f, -0.4f, 0.2f)));
+    for (int i = 0; i < 8; ++i) {
+        const float a = 0.785398f * float(i);
+        Photo p;
+        const glm::vec3 eye(10 * std::cos(a), 0, 10 * std::sin(a)), forward = -eye / 10.f;
+        const glm::vec3 right = glm::cross(forward, glm::vec3(0, 1, 0));
+        p.rotation = glm::transpose(tilt * glm::mat3(right, glm::vec3(0, -1, 0), forward));
+        p.translation = -(p.rotation * (tilt * eye + glm::vec3(5, 6, 7)));
+        scene.photos.push_back(p);
+    }
+    scene.points = {{4, 6, 8}, {5, 7, 7}};
+    const Scene before = scene;
+    settle(scene, 4);
+    for (size_t i = 0; i < scene.photos.size(); ++i) {
+        const Photo &p = scene.photos[i], &q = before.photos[i];
+        CHECK(std::abs(glm::length(p.eye()) - 4) < 1e-3f && std::abs(p.eye().y) < 1e-3f);
+        CHECK((glm::transpose(p.rotation) * glm::vec3(0, -1, 0)).y > 0.999f && glm::determinant(p.rotation) > 0);
+        for (size_t k = 0; k < 2; ++k) {
+            const glm::vec3 a = p.rotation * scene.points[k] + p.translation, b = q.rotation * before.points[k] + q.translation;
+            CHECK(glm::length(a / a.z - b / b.z) < 1e-4f);
+        }
+    }
+}
 } // namespace
 
 int main() {
+    colmapFolder();
+    settled();
     thereAndBack();
     versionTwo();
     damagedFiles();
