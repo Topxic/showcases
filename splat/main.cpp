@@ -30,6 +30,8 @@ constexpr glm::vec3 kBackground{0.055f, 0.06f, 0.075f};
 
 class SplatApp final : public platform::App {
 public:
+    explicit SplatApp(std::string file) : file_(std::move(file)) {}
+
     void onInit(rhi::Device& device) override {
         device_ = &device;
         ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the scene turns it
@@ -39,7 +41,7 @@ public:
         viewer_ = std::make_unique<splat::Viewer>(device, SHOWCASE_DIR "/shaders/", rhi::Format::RGBA8Unorm);
         dialog_.setFilter({".spz"});
         resizeViewport(ui::initialViewportSize());
-        open(SHOWCASE_DIR "/config/sample.spz");
+        open(file_);
     }
 
     void onGui() override {
@@ -148,6 +150,7 @@ private:
         viewport_ = pendingViewport_ = size;
     }
 
+    std::string file_;
     rhi::Device* device_ = nullptr;
     core::PropertySystem properties_;
     showcase::QualityControl quality_;
@@ -167,10 +170,10 @@ private:
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) { // splat [file.spz]
     platform::AppConfig config;
     config.title = "splat";
     config.width = 1600;
     config.height = 900;
-    return platform::run(config, std::make_unique<SplatApp>());
+    return platform::run(config, std::make_unique<SplatApp>(argc > 1 ? argv[1] : SHOWCASE_DIR "/config/sample.spz"));
 }
