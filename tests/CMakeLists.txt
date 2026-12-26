@@ -22,13 +22,20 @@ target_include_directories(cloud_tests PRIVATE ${PROJECT_SOURCE_DIR}/cloud)
 target_link_libraries(cloud_tests PRIVATE showcase_common)
 add_test(NAME cloud_tests COMMAND cloud_tests)
 
+# The obstacles of smoke2d, without a window.
+add_executable(smoke2d_tests smoke2d_tests.cpp)
+target_include_directories(smoke2d_tests PRIVATE ${PROJECT_SOURCE_DIR}/smoke2d)
+target_link_libraries(smoke2d_tests PRIVATE showcase_common)
+add_test(NAME smoke2d_tests COMMAND smoke2d_tests)
+
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
 # (PLR_FIXED_DT) makes animation and simulation deterministic. The quality is fixed too, else the
 # software renderer would get the low one.
 set(golden ${CMAKE_CURRENT_SOURCE_DIR}/golden)
-plr_add_render_test(smoke2d APP smoke2d FRAME 60 GOLDEN_DIR ${golden}
-    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+# In smoke2d the smoke reaches the first rotors by then; the low quality gets it there in time.
+plr_add_render_test(smoke2d APP smoke2d FRAME 300 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=low TIMEOUT 300)
 plr_add_render_test(smoke3d APP smoke3d FRAME 60 GOLDEN_DIR ${golden}
     ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
 plr_add_render_test(cloud APP cloud FRAME 3 GOLDEN_DIR ${golden}
@@ -44,7 +51,7 @@ plr_add_render_test(wordspace APP wordspace FRAME 400 GOLDEN_DIR ${golden}
     ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
 
 # The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
-foreach(run smoke2d:60:high cloud:3:high pathtracer:40:medium)
+foreach(run smoke2d:300:low cloud:3:high pathtracer:40:medium)
     string(REPLACE ":" ";" run ${run})
     list(GET run 0 app)
     list(GET run 1 frame)
