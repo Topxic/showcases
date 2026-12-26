@@ -22,8 +22,8 @@
         "type": "vec3"
     },
     {
-        "default": 25.0,
-        "max": 50.0,
+        "default": 350.0,
+        "max": 1000.0,
         "min": 0.0,
         "name": "pointLightIntensity",
         "label": "Lamp",
