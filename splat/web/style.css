@@ -16,8 +16,9 @@
 #make pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; font-size: .75rem; margin: .5rem 0; }
 #make summary { cursor: pointer; padding: .6rem 0 .2rem; }
 #make .bad { color: #ffab99; }
-/* As plr::ui::compact(): there the panels hide behind a button at the bottom, and the scene fills the screen. */
+/* As plr::ui::compact(): there the panels hide behind a button at the bottom, and the scene fills the screen. Above are the
+   hint and the button with which the portfolio site closes the demo. */
 @media (max-width: 499px), (max-height: 499px), (hover: none) and (pointer: coarse) {
-  #make { bottom: auto; top: 12px; left: 12px; right: 12px; transform: none; max-width: 26rem; margin: 0 auto; text-align: left; }
+  #make { bottom: auto; top: 64px; left: 12px; right: 12px; transform: none; max-width: 26rem; margin: 0 auto; text-align: left; }
   #make .open { display: block; margin: 0 auto; }
 }

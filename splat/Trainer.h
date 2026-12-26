@@ -108,6 +108,29 @@ public:
                                 });
     }
 
+    /// Replaces the Gaussians, for example with those from a file. Of the same degree, and not more than fit.
+    void write(const Cloud& cloud) {
+        if (cloud.shDegree != training_.shDegree || cloud.size() > training_.gaussians)
+            throw std::runtime_error("These Gaussians do not fit the training");
+        count_ = uint32_t(cloud.size());
+        std::vector<float> n(size_t(count_) * size_t(stride_), 0.f);
+        const size_t coefficients = size_t(shCoefficients(cloud.shDegree));
+        for (size_t i = 0; i < cloud.size(); ++i) {
+            float* g = &n[i * size_t(stride_)];
+            for (int k = 0; k < 3; ++k) {
+                g[k] = cloud.positions[i][k];
+                g[3 + k] = cloud.logScales[i][k];
+                g[11 + k] = cloud.colors[i][k];
+                for (size_t s = 0; s < coefficients; ++s) g[14 + 3 * s + size_t(k)] = cloud.sh[i * coefficients + s][k];
+            }
+            for (int k = 0; k < 4; ++k) g[6 + k] = cloud.rotations[i][k];
+            g[10] = logit(std::clamp(cloud.opacities[i], 1e-4f, 0.999f));
+            g[stride_ - 1] = 1; // the running means begin anew
+        }
+        device_.writeBuffer(*numbers_, 0, std::as_bytes(std::span(n)));
+        step_ = training_.steps; // all degrees of the colour
+    }
+
     /// What a step consists of, in this order.
     enum class Part { Project, Pairs, SortPairs, Render, Compare, Slopes, Update };
 

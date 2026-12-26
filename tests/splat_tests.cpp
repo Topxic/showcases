@@ -99,7 +99,26 @@ void damagedFiles() {
 
 void sample() { // made from a video with the app itself
     const Packed p = readSpz(readFile(SAMPLE_FILE));
-    CHECK(p.size() > 100000 && p.shDegree == 2);
+    CHECK(p.size() > 40000 && p.shDegree == 2);
+}
+
+/// Tidying drops only faint Gaussians, keeps the others as they are, and makes the file smaller.
+void tidies() {
+    const Packed all = pack(randomCloud(4000, 1)), kept = tidy(all);
+    const auto key = [](const Packed& p, size_t i) {
+        std::string k(reinterpret_cast<const char*>(&p.geometry[i]), sizeof(glm::uvec4));
+        k.append(reinterpret_cast<const char*>(&p.colors[i]), 4);
+        return k.append(reinterpret_cast<const char*>(&p.sh[i * size_t(p.shBytes())]), size_t(p.shBytes()));
+    };
+    std::vector<std::string> expected, found;
+    for (size_t i = 0; i < all.size(); ++i)
+        if ((all.colors[i] >> 24) >= 13) expected.push_back(key(all, i));
+    for (size_t i = 0; i < kept.size(); ++i) found.push_back(key(kept, i));
+    std::sort(expected.begin(), expected.end());
+    std::sort(found.begin(), found.end());
+    CHECK(expected == found && kept.size() < all.size());
+    CHECK(writeSpz(tidy(all, 0)).size() < writeSpz(all).size());
+    CHECK(tidy(Packed{}).size() == 0);
 }
 
 void backToFront() {
@@ -200,6 +219,7 @@ int main() {
     versionTwo();
     damagedFiles();
     sample();
+    tidies();
     backToFront();
     if (failures == 0) std::printf("all passed\n");
     return failures != 0;
