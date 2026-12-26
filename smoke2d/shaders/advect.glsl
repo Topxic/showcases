@@ -32,8 +32,8 @@ float advectedSmoke(ivec2 id) {
     float v1 = loadField(id.x, id.y, V_FIELD);
     float v2 = loadField(id.x, id.y + 1, V_FIELD);
 
-    float u = u1 + 0.5 * u2;
-    float v = v1 + 0.5 * v2;
+    float u = 0.5 * (u1 + u2);
+    float v = 0.5 * (v1 + v2);
     float x = float(id.x) * h + h2 - simDeltaTime * u;
     float y = float(id.y) * h + h2 - simDeltaTime * v;
     return sampleField(x, y, M_FIELD);
