@@ -8,7 +8,7 @@
 #define RAYMARCHING_MIN_DIST 1e-3
 // Point light
 #define LIGHT_SPHERE_RADIUS 0.1
-#define LAMP_REACH 8.0 // too faint to see beyond
+#define LAMP_REACH 12.0 // its light fades out until there
 #define LIGHT_ANIMATION_SPEED 0.01
 #define LIGHT_RIBBON_SIZE vec3(3.0, 3.0, 1.0)
 // Directional light
@@ -80,8 +80,9 @@ float marchStep(vec3 ro, vec3 rd, inout float t, float volStep, out float segLen
         return cloud.y * sampleDensity(p, cloud.x);
     }
 
-    segLen = dist;
-    t += dist;
+    // A ray along the surface would use up all its steps on tiny ones and leave a hole in the cloud
+    segLen = max(dist, 0.5 * volStep);
+    t += segLen;
     return 0.0;
 }
 
@@ -129,7 +130,24 @@ vec3 inScatteredLight(vec3 p, vec3 rayDir, vec3 lightPos, uint seed) {
 
     // Falloff clamped at the light sphere: samples right next to the light would blow up otherwise
     float falloffDist = max(lightDist, LIGHT_SPHERE_RADIUS);
-    return pointLightIntensity * pointLightColor * shadow * phase / (falloffDist * falloffDist);
+    float fade = 1.0 - smoothstep(0.5 * LAMP_REACH, LAMP_REACH, lightDist);
+    return pointLightIntensity * fade * pointLightColor * shadow * phase / (falloffDist * falloffDist);
+}
+
+// The lamp itself: brighter than the screen can show, so its middle turns white
+vec3 lampSurface() {
+    return mix(pointLightColor, vec3(1.0), 0.75 * (1.0 - exp(-pointLightIntensity / 60.0)));
+}
+
+// Glow around the lamp, by how close the ray passes it
+vec3 lampGlow(vec3 rayDir, vec3 lightPos) {
+    vec3 toLamp = lightPos - cameraEye;
+    float along = dot(toLamp, rayDir);
+    if (along <= 0.0) {
+        return vec3(0.0);
+    }
+    float miss = max(length(toLamp - along * rayDir) / LIGHT_SPHERE_RADIUS, 1.0);
+    return pointLightColor * (1.0 - exp(-pointLightIntensity / 150.0)) / pow(miss, 1.5);
 }
 
 // Unit vector pointing towards the directional light
@@ -211,6 +229,9 @@ void main() {
     float volumeStep = volumeStepSize;
     // Mean distance of what is seen of the clouds, for the haze
     float cloudDistance = 0.0;
+    // How much of the lamp's glow the clouds in front of it let through
+    float lampDist = length(lightPos - cameraEye);
+    float lampVisibility = 1.0;
 
     for (int i = 0; i < raymarchMaxSteps; ++i) {
         if (t > tMax || transmittance < volumeEarlyExitAlpha) {
@@ -241,15 +262,21 @@ void main() {
         cloudColor += transmittance * (1.0 - stepTransmittance) * light;
         cloudDistance += transmittance * (1.0 - stepTransmittance) * t;
         transmittance *= stepTransmittance;
+        if (t < lampDist) lampVisibility = transmittance;
     }
 
     float alpha = 1.0 - transmittance;
     // Whatever is behind the clouds: the light sphere or the sky
-    vec3 behind = lightHit ? pointLightColor : background(rayDir);
+    vec3 behind = lightHit ? lampSurface() : background(rayDir);
     vec3 color = transmittance * behind;
     if (alpha > 0.0) {
         float haze = 1.0 - exp(-pow(cloudDistance / alpha / HAZE_DIST, 2.0));
         color += alpha * mix(toneMapper(cloudColor / alpha), background(rayDir), haze);
+    }
+
+    if (!lightHit) {
+        // Screen blending: the glow never makes a bright cloud or sky clip
+        color += lampVisibility * lampGlow(rayDir, lightPos) * (1.0 - color);
     }
 
     fragColor = vec4(color, 1);
