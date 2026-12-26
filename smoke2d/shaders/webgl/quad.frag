@@ -3,4 +3,5 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #define SMOKE_TEXTURES
 #include "smokeHeader.glsl"
+#include "obstacles.glsl"
 #include "display.glsl"
