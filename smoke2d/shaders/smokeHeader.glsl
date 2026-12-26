@@ -2,7 +2,7 @@
 // Include after `#version 450` and `#extension GL_GOOGLE_include_directive : require`.
 //
 // Binding layout (one bind group for every pass):
-//   0 SmokeParams   1 Iteration (dynamic offset)
+//   0 SmokeParams   1 Iteration (dynamic offset)   2 Obstacles (obstacles.glsl)
 //   3 velocity   4 nextVelocity   5 obstacle   6 pressure   7 smoke   8 nextSmoke
 // Current/next buffers are swapped on the host by alternating bind groups.
 //

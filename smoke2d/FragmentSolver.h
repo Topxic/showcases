@@ -15,6 +15,7 @@ public:
         layout_ = device.createBindGroupLayout(
             {{{kParams, BindingType::UniformBuffer, ShaderStage::Fragment, false},
               {kIteration, BindingType::UniformBuffer, ShaderStage::Fragment, true},
+              {kObstacles, BindingType::UniformBuffer, ShaderStage::Fragment, false},
               showcase::fetchedTexture(kFlow),
               showcase::fetchedTexture(kSmoke)}});
         auto pipeline = [&](const char* name, Format format) {
@@ -44,7 +45,7 @@ public:
     /// New fields for a grid. `iterations` holds the numbers 0, 1, 2, ... `stride` bytes apart. The
     /// contents are undefined until a step with the `reset` property.
     void build(glm::uvec2 grid, plr::rhi::Buffer& params, uint64_t paramsSize, plr::rhi::Buffer& iterations,
-               uint32_t stride) {
+               uint32_t stride, plr::rhi::Buffer& obstacles, uint64_t obstaclesSize) {
         using namespace plr::rhi;
         stride_ = stride;
         auto texture = [&](glm::uvec2 size, Format format, const char* label) {
@@ -64,6 +65,7 @@ public:
                 groups_[f][s] = device_.createBindGroup({layout_.get(),
                                                          {{kParams, &params, 0, paramsSize},
                                                           {kIteration, &iterations, 0, 16},
+                                                          {kObstacles, &obstacles, 0, obstaclesSize},
                                                           {kFlow, nullptr, 0, 0, flowTextures_[f].get()},
                                                           {kSmoke, nullptr, 0, 0, smokeTextures_[s].get()}}});
         flow_ = smoke_ = 0;
@@ -92,7 +94,7 @@ public:
     }
 
 private:
-    enum Binding : uint32_t { kParams = 0, kIteration = 1, kFlow = 3, kSmoke = 4 };
+    enum Binding : uint32_t { kParams = 0, kIteration = 1, kObstacles = 2, kFlow = 3, kSmoke = 4 };
     static constexpr auto kFlowFormat = plr::rhi::Format::RGBA32Float;
     static constexpr auto kSmokeFormat = plr::rhi::Format::R32Float;
 

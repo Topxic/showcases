@@ -11,8 +11,8 @@ void main() {
     if (reset != 0u) {
         saveField(id.x, id.y, M_FIELD, 1.0);
         saveField(id.x, id.y, NEXT_M_FIELD, 1.0);
-        saveField(id.x, id.y, U_FIELD, 0.0);
-        saveField(id.x, id.y, V_FIELD, 0.0);
+        saveField(id.x, id.y, U_FIELD, initialVelocity().x);
+        saveField(id.x, id.y, V_FIELD, initialVelocity().y);
         saveField(id.x, id.y, P_FIELD, 0.0);
     }
 
@@ -24,9 +24,7 @@ void main() {
 
     saveField(id.x, id.y, S_FIELD, permeability(id));
 
-    // Apply gravity. Outside the grid there is no obstacle to read, which counts as blocked.
-    if (loadField(id.x, id.y, S_FIELD) == 0.0) return;
-    vec2 velocity = accelerated(vec2(loadField(id.x, id.y, U_FIELD), loadField(id.x, id.y, V_FIELD)));
+    vec2 velocity = drivenVelocity(id, vec2(loadField(id.x, id.y, U_FIELD), loadField(id.x, id.y, V_FIELD)));
     saveField(id.x, id.y, U_FIELD, velocity.x);
     saveField(id.x, id.y, V_FIELD, velocity.y);
 }
