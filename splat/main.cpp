@@ -105,6 +105,8 @@ public:
     splat::LiveTraining* training() { return training_.get(); }
     /// The file of the splat that was made last.
     const std::vector<uint8_t>& made() const { return made_; }
+    /// What it would take without compression.
+    size_t plainSize() const { return plainBytes_; }
 
     void onGui() override {
         showcase::performancePanel(dt_, quality_);
@@ -146,12 +148,15 @@ private:
         training_->update();
         const std::optional<splat::Cloud> cloud = training_->take();
         if (!cloud || cloud->size() == 0) return;
-        const splat::Packed splats = splat::pack(*cloud);
+        splat::Packed splats = splat::pack(*cloud);
+        if (training_->finished()) {
+            const size_t trained = splats.size();
+            splats = splat::tidy(splats);
+            made_ = splat::writeSpz(splats);
+            setSizes(splats, made_.size(), trained);
+        }
         viewer_->show(splats);
         shown_.reset();
-        if (!training_->finished()) return;
-        made_ = splat::writeSpz(splats);
-        setSizes(splats, made_.size());
     }
 
     /// Whether the next picture differs from the last one. If not, the training gets the time that drawing it takes.
@@ -162,10 +167,10 @@ private:
         return true;
     }
 
-    void setSizes(const splat::Packed& splats, size_t fileBytes) {
+    void setSizes(const splat::Packed& splats, size_t fileBytes, size_t count) {
         fileBytes_ = fileBytes;
         // Position, size, rotation, opacity and colour as 32-bit numbers.
-        plainBytes_ = splats.size() * size_t(14 + splats.shBytes()) * 4;
+        plainBytes_ = count * size_t(14 + splats.shBytes()) * 4;
     }
 
     void open(const std::string& path) {
@@ -173,7 +178,7 @@ private:
             const std::vector<uint8_t> file = splat::readFile(path);
             const splat::Packed splats = splat::readSpz(file);
             viewer_->show(splats);
-            setSizes(splats, file.size());
+            setSizes(splats, file.size(), splats.size());
             error_.clear();
             start_ = path == kSample ? kSampleView : outside();
             lookFrom(start_);
@@ -325,6 +330,7 @@ EMSCRIPTEN_KEEPALIVE void splat_finish_now() {
 EMSCRIPTEN_KEEPALIVE void splat_cancel() { theApp->stopTraining(); }
 EMSCRIPTEN_KEEPALIVE const uint8_t* splat_file() { return theApp->made().data(); }
 EMSCRIPTEN_KEEPALIVE size_t splat_file_size() { return theApp->made().size(); }
+EMSCRIPTEN_KEEPALIVE size_t splat_plain_size() { return theApp->plainSize(); }
 }
 #endif
 

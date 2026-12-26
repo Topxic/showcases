@@ -220,7 +220,9 @@ async function run(file) {
       `Total: ${total.toFixed(1)} s, file ${(Module._splat_file_size() / 1e6).toFixed(2)} MB`,
     );
     if (query.has('report')) report.push(await partTimes());
-    $('.summary').textContent = `Your splat is ready. It took ${minutes(total)} and is ${(Module._splat_file_size() / 1e6).toFixed(1)} MB in size.`;
+    const mb = (bytes) => (bytes / 1e6).toFixed(1);
+    const [small, plain] = [Module._splat_file_size(), Module._splat_plain_size()];
+    $('.summary').textContent = `Your splat is ready. It took ${minutes(total)}. The file has ${mb(small)} MB instead of ${mb(plain)} MB without compression.`;
     show('done');
   } catch (e) {
     message = e.name === 'AbortError' ? '' : e.message;
