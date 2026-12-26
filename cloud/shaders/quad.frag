@@ -80,8 +80,9 @@ float marchStep(vec3 ro, vec3 rd, inout float t, float volStep, out float segLen
         return cloud.y * sampleDensity(p, cloud.x);
     }
 
-    segLen = dist;
-    t += dist;
+    // A ray along the surface would use up all its steps on tiny ones and leave a hole in the cloud
+    segLen = max(dist, 0.5 * volStep);
+    t += segLen;
     return 0.0;
 }
 
