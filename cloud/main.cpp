@@ -1,9 +1,11 @@
-// Volumetric cloud renderer: SDF-bounded ray march through two tileable 3D noise textures
-// (Worley + FBM, generated on the GPU), Beer-powder absorption and Henyey-Greenstein scattering.
+// Volumetric cloud renderer: a sky of clouds with different shapes and thickness (Sky.h). Ray march
+// through their distance field and two tileable 3D noise textures (Worley + FBM, generated on the GPU),
+// Beer-powder absorption and Henyey-Greenstein scattering.
 #include "CameraPanel.h"
 #include "FragmentNoise.h"
 #include "Panels.h"
 #include "PropertyDefaults.h"
+#include "Sky.h"
 
 #include "plr/core/Camera.h"
 #include "plr/core/Controls.h"
@@ -21,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 
 using namespace plr;
 
@@ -32,10 +35,12 @@ constexpr uint32_t kGroupSize = 4; // matches local_size in noiseHeader.glsl
 enum NoiseBinding : uint32_t { kNoiseParams = 0, kRaw = 1, kStats = 2, kOutput = 3 };
 // Render bindings (cloud.glsl)
 enum RenderBinding : uint32_t {
-    kCloudParams = 0, kFrame = 1, kLightParams = 2, kWorley = 3, kFbm = 4, kSampler = 5, kPreview = 6
+    kCloudParams = 0, kFrame = 1, kLightParams = 2, kWorley = 3, kFbm = 4, kSampler = 5, kPreview = 6,
+    kSky = 7
 };
 
 constexpr const char* kCloudConfig = SHOWCASE_DIR "/config/cloudProperties.json";
+constexpr const char* kSkyConfig = SHOWCASE_DIR "/config/skyProperties.json";
 constexpr const char* kLightConfig = SHOWCASE_DIR "/config/lightProperties.json";
 constexpr const char* kNoiseConfig = SHOWCASE_DIR "/config/noiseProperties.json";
 constexpr const char* kCameraConfig = SHOWCASE_DIR "/config/cameraProperties.json";
@@ -61,6 +66,7 @@ public:
         device_ = &device;
         showcase::showCameraHint();
         cloudProps_ = core::PropertySystem::fromJsonFile(kCloudConfig);
+        skyProps_ = core::PropertySystem::fromJsonFile(kSkyConfig);
         lightProps_ = core::PropertySystem::fromJsonFile(kLightConfig);
         noiseProps_ = core::PropertySystem::fromJsonFile(kNoiseConfig);
         quality_.init(device, SHOWCASE_DIR "/config/quality.json", {&cloudProps_, &lightProps_});
@@ -78,6 +84,9 @@ public:
             {"cameraFovDeg", 60.f, 60.f, {}, {}},
             {"aspect", 1.f, 1.f, {}, {}},
             {"frameCounter", 0, 0, {}, {}},
+            {"skyPeriod", sky::kPeriod, sky::kPeriod, {}, {}},
+            {"skyBottom", sky::kBottom, sky::kBottom, {}, {}},
+            {"skyTop", sky::kTop, sky::kTop, {}, {}},
         });
 
         const std::vector<std::filesystem::path> includes{SHOWCASE_DIR "/shaders"};
@@ -90,7 +99,8 @@ public:
               {kLightParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
               {kWorley, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
               {kFbm, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3},
-              {kSampler, rhi::BindingType::Sampler, S::Fragment, false}}});
+              {kSampler, rhi::BindingType::Sampler, S::Fragment, false},
+              {kSky, rhi::BindingType::SampledTexture, S::Fragment, false, rhi::TextureDimension::D3}}});
 
         previewLayout_ = device.createBindGroupLayout(
             {{{kCloudParams, rhi::BindingType::UniformBuffer, S::Fragment, false},
@@ -162,6 +172,15 @@ public:
         sd.addressU = sd.addressV = sd.addressW = rhi::AddressMode::Repeat;
         sampler_ = device.createSampler(sd);
 
+        rhi::TextureDesc sky;
+        sky.dimension = rhi::TextureDimension::D3;
+        sky.width = sky::kResolution.x, sky.height = sky::kResolution.y, sky.depth = sky::kResolution.z;
+        sky.format = rhi::Format::RGBA16Float;
+        sky.usage = rhi::TextureUsage::Sampled | rhi::TextureUsage::CopyDst;
+        sky.label = "sky";
+        sky_ = device.createTexture(sky);
+        makeSky();
+
         resizeViewport({1024, 576});
         generate(worley_, /*fbm=*/false);
         generate(fbm_, /*fbm=*/true);
@@ -169,7 +188,8 @@ public:
 
     void onGui() override {
         showcase::performancePanel(dt_, quality_);
-        configPanel("Cloud", cloudProps_, kCloudConfig, {10, 170});
+        configPanel("Cloud", cloudProps_, kCloudConfig, {10, 170}, {310, 220});
+        skyChanged_ |= configPanel("Sky", skyProps_, kSkyConfig, {10, 400}, {310, 240});
         configPanel("Light", lightProps_, kLightConfig, {320, 170});
         if (cameraPanel_.show(camera_)) cameraPanel_.syncControls(camera_, orbit_, free_);
         noisePreviewPanel();
@@ -196,6 +216,7 @@ public:
             fbmChanged = fbmGen_->update();
             if (normalize_->update()) worleyChanged = fbmChanged = true;
         }
+        if (std::exchange(skyChanged_, false)) makeSky();
         render_->update();
         preview_->update();
 
@@ -314,8 +335,9 @@ private:
     }
 
     /// Property panel plus an "Override Defaults" button that writes the values back to `path`.
-    void configPanel(const char* title, core::PropertySystem& props, const char* path, glm::vec2 pos) {
-        ui::propertyPanel(title, props, pos, {310, 470}, [&] {
+    bool configPanel(const char* title, core::PropertySystem& props, const char* path, glm::vec2 pos,
+                     glm::vec2 size = {310, 470}) {
+        return ui::propertyPanel(title, props, pos, size, [&] {
             ImGui::SameLine();
             showcase::overrideDefaultsButton(props, path);
         });
@@ -409,6 +431,14 @@ private:
         device_->submit(*encoder);
     }
 
+    /// Places the clouds and fills the volume the ray march finds them in.
+    void makeSky() {
+        const sky::Settings settings{skyProps_.get<int>("arrangement"), skyProps_.get<int>("cloudCount"),
+                                     skyProps_.get<float>("cloudSize"), skyProps_.get<float>("thicknessVariation")};
+        const auto texels = sky::bake(sky::makeClouds(settings));
+        device_->writeTexture(*sky_, std::as_bytes(std::span(texels)));
+    }
+
     void rebuildRenderBindGroup() {
         if (!worley_.texture || !fbm_.texture) return; // both exist after the first generation
         rhi::BindGroupDesc bg;
@@ -418,7 +448,8 @@ private:
                       {kLightParams, lightParamsBuffer_.get(), 0, lightParamsBlock_.alignedSize()},
                       {kWorley, nullptr, 0, 0, worley_.texture.get()},
                       {kFbm, nullptr, 0, 0, fbm_.texture.get()},
-                      {kSampler, nullptr, 0, 0, nullptr, sampler_.get()}};
+                      {kSampler, nullptr, 0, 0, nullptr, sampler_.get()},
+                      {kSky, nullptr, 0, 0, sky_.get()}};
         renderBindGroup_ = device_->createBindGroup(bg);
         for (auto& g : previewGroups_) g.reset(); // reference the old textures; rebuilt lazily
     }
@@ -442,7 +473,8 @@ private:
     }
 
     rhi::Device* device_ = nullptr;
-    core::PropertySystem cloudProps_, lightProps_, noiseProps_, frame_;
+    core::PropertySystem cloudProps_, skyProps_, lightProps_, noiseProps_, frame_;
+    bool skyChanged_ = false;
     showcase::QualityControl quality_;
     shader::BlockInfo noiseBlock_, cloudParamsBlock_, lightParamsBlock_, frameBlock_;
 
@@ -460,6 +492,7 @@ private:
         frameBuffer_;
     std::unique_ptr<rhi::Sampler> sampler_;
     NoiseTexture worley_, fbm_;
+    std::unique_ptr<rhi::Texture> sky_;
     std::unique_ptr<rhi::BindGroup> renderBindGroup_;
 
     std::unique_ptr<rhi::BindGroupLayout> previewLayout_;

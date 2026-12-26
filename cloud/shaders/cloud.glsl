@@ -33,6 +33,10 @@ layout(std140, set = 0, binding = 1) uniform FrameBlock {
     float aspect;
     vec3 cameraUp;
     uint frameCounter;
+    // The clouds repeat after skyPeriod in x and y and stay between these heights (Sky.h)
+    float skyPeriod;
+    float skyBottom;
+    float skyTop;
 };
 
 layout(std140, set = 0, binding = 2) uniform LightParams {
