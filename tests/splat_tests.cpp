@@ -97,12 +97,9 @@ void damagedFiles() {
     CHECK(errorOf([&] { readSpz({'N', 'G', 'S', 'P', 4, 0, 0, 0}); }).find("version 4") != std::string::npos);
 }
 
-void sample() { // written by tools/make_sample.py
+void sample() { // made from a video with the app itself
     const Packed p = readSpz(readFile(SAMPLE_FILE));
-    CHECK(p.size() > 100000 && p.shDegree == 1);
-    glm::vec3 low(1e9f), high(-1e9f);
-    for (size_t i = 0; i < p.size(); ++i) low = glm::min(low, p.position(i)), high = glm::max(high, p.position(i));
-    CHECK(glm::length(low) < 4 && glm::length(high) < 4 && high.y > 0.5f);
+    CHECK(p.size() > 100000 && p.shDegree == 2);
 }
 
 void backToFront() {

@@ -34,6 +34,12 @@ using namespace plr;
 namespace {
 
 constexpr glm::vec3 kUp{0, 1, 0};
+/// Where to look from first. SPZ files do not say, and rooms look like nothing from outside.
+struct View {
+    glm::vec3 eye, target;
+};
+constexpr View kSampleView{{-3.0f, 1.0f, 1.4f}, {0, -1.1f, 0}}; // of config/sample.spz: from the filmed side of the table
+constexpr const char* kSample = SHOWCASE_DIR "/config/sample.spz";
 constexpr glm::vec3 kBackground{0.055f, 0.06f, 0.075f};
 
 class SplatApp final : public platform::App {
@@ -84,7 +90,8 @@ public:
         fileBytes_ = 0;
         error_.clear();
         properties_.set<bool>("turning", false);
-        lookFromPhoto();
+        start_ = fromPhoto();
+        lookFrom(start_);
     }
 
     /// Keeps showing the last picture, so that the page has the GPU to itself while it looks for the cameras.
@@ -104,7 +111,7 @@ public:
         splatPanel();
         ui::propertyPanel("View", properties_, {10, 340}, {310, 170}, [this] {
             ImGui::SameLine();
-            if (ImGui::Button("Show all")) showAll();
+            if (ImGui::Button("Back to start")) lookFrom(start_);
         });
         const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) pendingViewport_ = quality_.renderSize(size);
@@ -168,7 +175,8 @@ private:
             viewer_->show(splats);
             setSizes(splats, file.size());
             error_.clear();
-            showAll();
+            start_ = path == kSample ? kSampleView : outside();
+            lookFrom(start_);
         } catch (const std::exception& e) {
             error_ = e.what();
             std::fprintf(stderr, "[splat] %s\n", e.what());
@@ -196,27 +204,25 @@ private:
         if (dialog_.draw("Open splat")) open(dialog_.selected().string());
     }
 
-    void showAll() {
-        const float r = viewer_->radius();
-        camera_.setNearFar(0.01f * r, 100 * r);
-        orbit_.setRadiusLimits(0.1f * r, 12 * r);
-        orbit_.setCenter(viewer_->middle());
-        camera_.setUp(kUp);
-        camera_.setCenter(viewer_->middle());
-        camera_.setEye(viewer_->middle() + glm::normalize(glm::vec3(0.45f, 0.32f, 1.f)) * (3.f * r));
+    /// Far enough away to see most of the Gaussians.
+    View outside() const {
+        return {viewer_->middle() + glm::normalize(glm::vec3(0.45f, 0.32f, 1.f)) * (3.f * viewer_->radius()), viewer_->middle()};
     }
 
     /// Where the camera was in the middle of the video. What it did not see is a blur.
-    void lookFromPhoto() {
+    View fromPhoto() const {
         const splat::Scene& scene = training_->scene();
-        const glm::vec3 eye = scene.photos[scene.photos.size() / 2].eye(), target = splat::lookedAt(scene);
-        const float distance = std::max(glm::distance(eye, target), 0.1f);
-        camera_.setNearFar(0.01f * distance, 1000 * distance);
-        orbit_.setRadiusLimits(0.1f * distance, 4 * distance);
-        orbit_.setCenter(target);
+        return {scene.photos[scene.photos.size() / 2].eye(), splat::lookedAt(scene)};
+    }
+
+    void lookFrom(const View& view) {
+        const float distance = std::max(glm::distance(view.eye, view.target), 1e-3f);
+        camera_.setNearFar(0.003f * distance, 1000 * distance);
+        orbit_.setRadiusLimits(0.03f * distance, 4 * distance);
+        orbit_.setCenter(view.target);
         camera_.setUp(kUp);
-        camera_.setCenter(target);
-        camera_.setEye(eye);
+        camera_.setCenter(view.target);
+        camera_.setEye(view.eye);
     }
 
     /// Either mouse button turns, not only the right one.
@@ -248,6 +254,7 @@ private:
     }
 
     std::string file_;
+    View start_{};
     rhi::Device* device_ = nullptr;
     core::PropertySystem properties_;
     showcase::QualityControl quality_;
@@ -326,7 +333,7 @@ int main(int argc, char** argv) { // splat [file.spz]
     config.title = "splat";
     config.width = 1600;
     config.height = 900;
-    auto splats = std::make_unique<SplatApp>(argc > 1 ? argv[1] : SHOWCASE_DIR "/config/sample.spz");
+    auto splats = std::make_unique<SplatApp>(argc > 1 ? argv[1] : kSample);
     theApp = splats.get();
     return platform::run(config, std::move(splats));
 }
