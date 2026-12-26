@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// How many pairs there are, and the workgroups that sorting them takes (Sort::recordIndirect).
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 1) readonly buffer Total { uint total; };
+layout(std430, set = 0, binding = 2) buffer Size { uint count; uint blocks; };
+layout(std430, set = 0, binding = 3) buffer Groups { uvec4 groups[3]; };
+
+void main() {
+    count = min(total, uint(step_.splats.w));
+    uint b = max((count + 255u) / 256u, 1u);
+    uint scans = (16u * b + 255u) / 256u;
+    blocks = b;
+    groups[0] = uvec4(b, 1u, 1u, 0u);
+    groups[1] = uvec4((scans + 63u) / 64u, 1u, 1u, 0u);
+    groups[2] = uvec4(scans, 1u, 1u, 0u);
+}

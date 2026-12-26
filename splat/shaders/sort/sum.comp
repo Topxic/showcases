@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+
+// The sum of each group of counters.
+layout(local_size_x = 64) in;
+
+void main() {
+    uint group = gl_GlobalInvocationID.x, all = kDigits * size_.blocks;
+    if (group * kBlock >= all) return;
+    uint sum = 0u;
+    for (uint k = 0u; k < kBlock; k++) {
+        uint at = group * kBlock + k;
+        if (at < all) sum += counters[at];
+    }
+    sums[group] = sum;
+}

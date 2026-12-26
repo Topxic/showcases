@@ -11,7 +11,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # (-DPLR_ENGINE_DIR=../plr-engine) or set PLR_USE_SIBLING_ENGINE=ON to use ../plr-engine;
 # add_subdirectory then keeps both trees in one build, so edits to either are picked up.
 # Bump PLR_ENGINE_COMMIT (and conan.lock, if the engine's dependencies changed) to update.
-set(PLR_ENGINE_COMMIT 7cd6d77b4e9794e45b1b7a80b709dea7d29d0819 CACHE STRING "plr-engine commit to fetch when PLR_ENGINE_DIR is empty")
+set(PLR_ENGINE_COMMIT 58cc7e784078c4f5a2c9a6787e3b041032d7374b CACHE STRING "plr-engine commit to fetch when PLR_ENGINE_DIR is empty")
 option(PLR_USE_SIBLING_ENGINE "Build against ../plr-engine instead of PLR_ENGINE_COMMIT" OFF)
 set(PLR_ENGINE_DIR "" CACHE PATH "plr-engine checkout to build against (overrides PLR_ENGINE_COMMIT)")
 if(NOT PLR_ENGINE_DIR AND PLR_USE_SIBLING_ENGINE)
@@ -87,7 +87,7 @@ function(add_showcase name)
     endif()
 endfunction()
 
-foreach(app smoke3d smoke2d cloud pathtracer wordspace)
+foreach(app smoke3d smoke2d cloud pathtracer wordspace splat)
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${app}/main.cpp)
         add_showcase(${app})
     endif()
@@ -96,6 +96,48 @@ endforeach()
 if(TARGET pathtracer)
     find_package(stb REQUIRED)
     target_link_libraries(pathtracer PRIVATE stb::stb)
+endif()
+
+if(TARGET splat)
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(splat PRIVATE ZLIB::ZLIB)
+    if(EMSCRIPTEN)
+        target_link_options(splat PRIVATE "SHELL:-sEXPORTED_RUNTIME_METHODS=ccall,FS,HEAPU8"
+            "SHELL:-sEXPORTED_FUNCTIONS=_main,_malloc,_free")
+        # splat.make/: the page's part of making a splat, with COLMAP at the version that package-lock.json pins.
+        find_program(NPM npm REQUIRED)
+        set(web ${CMAKE_CURRENT_SOURCE_DIR}/splat/web)
+        set(packages ${CMAKE_CURRENT_BINARY_DIR}/splat-packages)
+        set(make_dir ${CMAKE_CURRENT_BINARY_DIR}/splat.make)
+        add_custom_command(OUTPUT ${packages}/installed
+            COMMAND ${CMAKE_COMMAND} -E copy ${web}/package.json ${web}/package-lock.json ${packages}
+            COMMAND ${CMAKE_COMMAND} -E chdir ${packages} ${NPM} ci --ignore-scripts --no-audit --no-fund
+            COMMAND ${CMAKE_COMMAND} -E touch ${packages}/installed
+            DEPENDS ${web}/package.json ${web}/package-lock.json VERBATIM)
+        file(MAKE_DIRECTORY ${packages})
+        set(page ${web}/make.js ${web}/frames.js ${web}/style.css)
+        set(colmap ${packages}/node_modules/colmap-wasm)
+        add_custom_command(OUTPUT ${make_dir}/copied
+            COMMAND ${CMAKE_COMMAND} -E rm -rf ${make_dir}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${make_dir}/colmap
+            COMMAND ${CMAKE_COMMAND} -E copy ${page} ${make_dir}
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/dist ${make_dir}/colmap/dist
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/wasm ${make_dir}/colmap/wasm
+            COMMAND ${CMAKE_COMMAND} -E copy ${colmap}/LICENSE ${colmap}/THIRD_PARTY_NOTICES.md ${make_dir}/colmap
+            COMMAND ${CMAKE_COMMAND} -E touch ${make_dir}/copied
+            DEPENDS ${page} ${packages}/installed VERBATIM)
+        add_custom_target(splat_make DEPENDS ${make_dir}/copied)
+        add_dependencies(splat splat_make)
+    else()
+        # Training from the command line. The device comes without a window, straight from the engine's sources.
+        add_library(splat_headless INTERFACE)
+        target_include_directories(splat_headless INTERFACE splat splat/tools ${PLR_ENGINE_DIR}/src/rhi/opengl)
+        target_link_libraries(splat_headless INTERFACE showcase_common ZLIB::ZLIB)
+        target_compile_definitions(splat_headless INTERFACE SPLAT_SHADERS="${CMAKE_CURRENT_SOURCE_DIR}/splat/shaders/")
+        find_package(stb REQUIRED)
+        add_executable(splat_train splat/tools/train.cpp)
+        target_link_libraries(splat_train PRIVATE splat_headless stb::stb)
+    endif()
 endif()
 
 if(EMSCRIPTEN)

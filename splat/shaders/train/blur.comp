@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// Averages over 11 pixels with the weights of a Gaussian, along one direction. Nothing lies outside the picture.
+// A group does 64 pixels of a row or column. It reads each number it needs once: memory is what limits a phone.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer In { vec4 source[]; };
+layout(std430, set = 0, binding = 2) buffer Out { vec4 target[]; };
+layout(std140, set = 0, binding = 3) uniform Blur {
+    ivec2 direction;
+    int vectors; // for each pixel, at most 4
+} blur;
+
+const int kReach = 5, kPixels = 64 + 2 * kReach;
+const float kWeights[6] = float[6](0.26601172, 0.21300554, 0.10936069, 0.03600077, 0.00759876, 0.00102838);
+shared vec4 line[kPixels * 4];
+
+int indexOf(ivec2 pixel) { return (pixel.y * step_.size.x + pixel.x) * blur.vectors; }
+
+void main() {
+    int own = int(gl_LocalInvocationIndex), across = int(gl_WorkGroupID.y);
+    int first = int(gl_WorkGroupID.x) * 64;
+    ivec2 side = ivec2(1) - blur.direction;
+    // The 64 pixels and those within reach on both sides.
+    for (int k = own; k < kPixels; k += 64) {
+        ivec2 at = (first + k - kReach) * blur.direction + across * side;
+        bool inside = all(greaterThanEqual(at, ivec2(0))) && all(lessThan(at, step_.size.xy));
+        for (int v = 0; v < blur.vectors; v++) {
+            vec4 value = vec4(0.0);
+            if (inside) value = source[indexOf(at) + v];
+            line[k * 4 + v] = value;
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    ivec2 pixel = (first + own) * blur.direction + across * side;
+    if (any(greaterThanEqual(pixel, step_.size.xy))) return;
+    int to = indexOf(pixel);
+    for (int v = 0; v < blur.vectors; v++) {
+        vec4 sum = kWeights[0] * line[(own + kReach) * 4 + v];
+        for (int k = 1; k <= kReach; k++)
+            sum += kWeights[k] * (line[(own + kReach - k) * 4 + v] + line[(own + kReach + k) * 4 + v]);
+        target[to + v] = sum;
+    }
+}

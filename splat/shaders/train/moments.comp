@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// Per pixel of the picture x and the photo y: x, x^2, y^2 and x y, with y in the fourth numbers, to be blurred for the
+// structural difference (Wang et al. 2004).
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Picture { vec4 picture[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Photo { uint photo[]; };
+layout(std430, set = 0, binding = 3) buffer Moments { vec4 moments[]; };
+
+void main() {
+    uint i = gl_WorkGroupID.y * uint(step_.size.x) + gl_GlobalInvocationID.x;
+    if (gl_GlobalInvocationID.x >= uint(step_.size.x)) return;
+    vec3 x = picture[i].rgb, y = unpackUnorm4x8(photo[i]).rgb;
+    moments[4u * i] = vec4(x, y.r);
+    moments[4u * i + 1u] = vec4(x * x, y.g);
+    moments[4u * i + 2u] = vec4(y * y, y.b);
+    moments[4u * i + 3u] = vec4(x * y, 0.0);
+}

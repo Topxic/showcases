@@ -1,0 +1,37 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "sort.glsl"
+
+// Moves the keys of a block to their places. Keys with the same digit keep their order.
+layout(local_size_x = 256) in;
+// For each key, how many before it in the block have digit 0, 1, ... 15, a byte each: at most 255.
+shared uvec4 earlier[kBlock];
+
+void main() {
+    uint block = gl_WorkGroupID.x, i = gl_LocalInvocationID.x;
+    uint at = block * kBlock + i;
+    bool used = at < size_.count;
+    uint key = used ? keysIn[at] : 0u;
+    uint digit = digitOf(key);
+
+    if (i == 0u) earlier[0] = uvec4(0u);
+    if (i + 1u < kBlock) {
+        uvec4 own = uvec4(0u);
+        if (used) own[digit >> 2] = 1u << (8u * (digit & 3u));
+        earlier[i + 1u] = own;
+    }
+    memoryBarrierShared();
+    barrier();
+    for (uint reach = 1u; reach < kBlock; reach <<= 1) {
+        uvec4 before = i >= reach ? earlier[i - reach] : uvec4(0u);
+        memoryBarrierShared();
+        barrier();
+        earlier[i] += before;
+        memoryBarrierShared();
+        barrier();
+    }
+    if (!used) return;
+    uint to = counters[digit * size_.blocks + block] + ((earlier[i][digit >> 2] >> (8u * (digit & 3u))) & 255u);
+    keysOut[to] = key;
+    valuesOut[to] = valuesIn[at];
+}

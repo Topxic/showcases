@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// How the structural similarity (SSIM) at a pixel changes with the blurred x, x^2 and x y.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Moments { vec4 moments[]; };
+layout(std430, set = 0, binding = 2) buffer Out { vec4 target[]; };
+
+void main() {
+    uint i = gl_WorkGroupID.y * uint(step_.size.x) + gl_GlobalInvocationID.x;
+    if (gl_GlobalInvocationID.x >= uint(step_.size.x)) return;
+    const float c1 = 0.0001, c2 = 0.0009;
+    vec4 m0 = moments[4u * i], m1 = moments[4u * i + 1u], m2 = moments[4u * i + 2u], m3 = moments[4u * i + 3u];
+    vec3 x = m0.rgb, y = vec3(m0.w, m1.w, m2.w);
+    vec3 a = 2.0 * x * y + c1, b = 2.0 * (m3.rgb - x * y) + c2;
+    vec3 d = x * x + y * y + c1, e = m1.rgb - x * x + m2.rgb - y * y + c2;
+    vec3 s = a * b / (d * e);
+    target[3u * i] = vec4(2.0 * y * (b - a) / (d * e) - 2.0 * x * s * (1.0 / d - 1.0 / e), 0.0);
+    target[3u * i + 1u] = vec4(-s / e, 0.0);
+    target[3u * i + 2u] = vec4(2.0 * a / (d * e), 0.0);
+}

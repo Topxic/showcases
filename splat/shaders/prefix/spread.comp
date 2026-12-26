@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Turns each number into the sum of those before it, given the same for whole blocks.
+const uint kBlock = 256u;
+#include "../sort/prefix.glsl"
+
+layout(local_size_x = 256) in;
+layout(std140, set = 0, binding = 0) uniform Level { uint count; } level;
+layout(std430, set = 0, binding = 1) buffer Data { uint data[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Sums { uint sums[]; };
+
+void main() {
+    uint at = gl_GlobalInvocationID.x;
+    bool used = at < level.count;
+    uint before = prefixSum(gl_LocalInvocationID.x, used ? data[at] : 0u);
+    // The top level is a single block, and its sum stays in place as the total.
+    if (used) data[at] = before + (level.count > kBlock ? sums[gl_WorkGroupID.x] : 0u);
+}

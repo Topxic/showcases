@@ -1,8 +1,8 @@
 // Launches the web demos in headless Chromium, at desktop and phone size, on WebGPU and on
 // WebGL 2, and fails if one crashes or draws nothing, for
 // example because a shader is missing from its bundle.
-// Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the four demos
-// on the portfolio site; smoke3d needs minutes per frame on a software GPU)
+// Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the demos
+// that run on both backends; smoke3d needs minutes per frame on a software GPU)
 // Writes what each demo showed to <build dir>/launch-test/<app>-<backend>-<screen>.png.
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import { chromium } from 'playwright';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const dir = resolve(process.argv[2] ?? join(here, '..', '..', 'build', 'web-release'));
-const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'cloud', 'pathtracer', 'wordspace'];
+const apps = process.argv.length > 3 ? process.argv.slice(3) : ['smoke2d', 'cloud', 'pathtracer', 'wordspace', 'splat'];
 
 const FRAMES = 2; // every pass has run by then; a software GPU needs seconds per frame
 const TIMEOUT = 120_000;
@@ -20,7 +20,7 @@ const SCREENS = {
   // The scene window starts at x = 330 (plr::ui::beginSceneViewport); stay clear of its frame and the hint.
   desktop: { width: 900, height: 510, scene: { x: 350, y: 70, width: 530, height: 410 } },
   // Everything is scene, except the hint at the top and the Settings button at the bottom.
-  phone: { width: 270, height: 480, scene: { x: 5, y: 120, width: 260, height: 280 } },
+  phone: { width: 270, height: 480, isMobile: true, scene: { x: 5, y: 120, width: 260, height: 280 } },
 };
 
 const BACKENDS = ['webgpu', 'webgl2'];
@@ -144,12 +144,12 @@ async function readScene(scene) {
   canvas.width = image.width;
   canvas.height = image.height;
   canvas.getContext('2d').putImageData(image, 0, 0);
-  return { colours: colours.size, png: canvas.toDataURL('image/png').split(',')[1] };
+  return { colours: colours.size, width: image.width, png: canvas.toDataURL('image/png').split(',')[1] };
 }
 
 async function launch(browser, app, backend, screen) {
-  const { width, height, scene } = SCREENS[screen];
-  const page = await browser.newPage({ viewport: { width, height } });
+  const { width, height, isMobile, scene } = SCREENS[screen];
+  const page = await browser.newPage({ viewport: { width, height }, isMobile });
   const errors = [];
   let crashed;
   const crash = new Promise((_, fail) => (crashed = fail));
@@ -161,8 +161,10 @@ async function launch(browser, app, backend, screen) {
     const response = await page.goto(`${origin}/${app}.html${backend === 'webgl2' ? '?backend=webgl2' : ''}`);
     if (!response.ok()) throw new Error(`no ${app}.html in ${dir}; build it with the web-release preset`);
     await Promise.race([crash, page.waitForFunction(() => globalThis.launchShot, null, { timeout: TIMEOUT })]);
-    const { colours, png } = await Promise.race([crash, page.evaluate(readScene, scene)]);
+    const { colours, width: drawn, png } = await Promise.race([crash, page.evaluate(readScene, scene)]);
     await writeFile(join(dir, 'launch-test', `${app}-${backend}-${screen}.png`), Buffer.from(png, 'base64'));
+    // A phone zooms the page out if something is wider than its screen. The canvas is a pixel short at times.
+    if (Math.abs(drawn - width) > 2) throw new Error(`the canvas is ${drawn} pixels wide on a screen of ${width}`);
     // Two are enough: this early, smoke2d shows only its obstacles on the background.
     if (colours < 2) throw new Error('the scene is empty');
     if (errors.length) throw new Error('errors in the console');

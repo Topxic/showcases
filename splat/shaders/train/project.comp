@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+#include "camera.glsl"
+
+// Once per Gaussian: its ellipse and colour in this picture, its place from front to back, and how many tiles it
+// touches.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Numbers { float numbers[]; };
+layout(std430, set = 0, binding = 2) buffer Ellipses { vec4 ellipses[]; };
+layout(std430, set = 0, binding = 3) buffer Keys { uint keys[]; };
+layout(std430, set = 0, binding = 4) buffer Order { uint order[]; };
+
+const uint kCulled = 65535u;
+
+vec3 three(uint at) { return vec3(numbers[at], numbers[at + 1u], numbers[at + 2u]); }
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(keys.length())) return;
+    order[i] = i;
+    keys[i] = kCulled;
+    ellipses[3u * i] = vec4(0.0, 0.0, -1.0, -1.0);
+    if (i >= uint(step_.splats.x)) return;
+
+    uint at = i * uint(step_.splats.y);
+    vec3 position = three(at);
+    vec3 q = toCamera(position);
+    if (q.z <= step_.depth.x) return;
+    float opacity = min(1.0 / (1.0 + exp(-numbers[at + 10u])), 0.999);
+    if (opacity <= step_.depth.z) return;
+
+    vec3 size = exp(three(at + 3u));
+    mat3 turn = rotationMatrix(normalize(vec4(three(at + 6u), numbers[at + 9u])));
+    vec3 u = size * (slopeOf(q, 0) * turn);
+    vec3 v = size * (slopeOf(q, 1) * turn);
+    float a = dot(u, u) + kLowPass, b = dot(u, v), c = dot(v, v) + kLowPass;
+    vec2 centre = step_.lens.zw + step_.lens.xy * q.xy / q.z;
+    // The projection is only right near the view: far beside it, even a small one would be smeared over the picture.
+    if (any(greaterThan(abs(centre - 0.5 * vec2(step_.size.xy)), 0.75 * vec2(step_.size.xy)))) return;
+    float reach2 = 2.0 * log(opacity / step_.depth.z);
+    vec2 extent = sqrt(reach2 * vec2(a, c));
+    if (any(greaterThan(centre - extent, vec2(step_.size.xy))) || any(lessThan(centre + extent, vec2(0.0)))) return;
+
+    float base[15];
+    harmonics(normalize(position - eye()), base);
+    vec3 color = 0.5 + kConstant * three(at + uint(kCoefficients));
+    for (int s = 0; s < step_.splats.z * (step_.splats.z + 2); s++)
+        color += base[s] * three(at + uint(kCoefficients + 3 + 3 * s));
+
+    keys[i] = min(uint(log(q.z / step_.depth.x) * step_.depth.y), kCulled - 1u);
+    ellipses[3u * i] = vec4(centre, extent);
+    ellipses[3u * i + 1u] = vec4(whitening(a, b, c), opacity);
+    ellipses[3u * i + 2u] = vec4(clamp(color, 0.0, 1.0), reach2);
+}

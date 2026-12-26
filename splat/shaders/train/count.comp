@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// From front to back: how many tiles each Gaussian touches.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Ellipses { vec4 ellipses[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Order { uint order[]; };
+layout(std430, set = 0, binding = 3) buffer Offsets { uint offsets[]; };
+
+void main() {
+    uint rank = gl_GlobalInvocationID.x;
+    if (rank >= uint(order.length())) return;
+    vec4 e = ellipses[3u * order[rank]];
+    ivec4 t = tilesOf(e.xy, e.zw);
+    offsets[rank] = e.z < 0.0 ? 0u : uint((t.z - t.x + 1) * (t.w - t.y + 1));
+}

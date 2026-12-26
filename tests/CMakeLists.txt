@@ -3,7 +3,7 @@
 #   LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset desktop-release
 # After an intended visual change: PLR_UPDATE_GOLDEN=1 ... ctest -L render, then commit tests/golden.
 
-foreach(app smoke3d smoke2d cloud pathtracer wordspace)
+foreach(app smoke3d smoke2d cloud pathtracer wordspace splat)
     set(dir ${PROJECT_SOURCE_DIR}/${app}/shaders)
     file(GLOB_RECURSE shaders RELATIVE ${dir} CONFIGURE_DEPENDS ${dir}/*.vert ${dir}/*.frag ${dir}/*.comp)
     plr_add_shader_check(${app} SRC ${dir} INCLUDES ${dir} FILES ${shaders})
@@ -15,6 +15,18 @@ target_include_directories(wordspace_tests PRIVATE ${PROJECT_SOURCE_DIR}/wordspa
 target_link_libraries(wordspace_tests PRIVATE showcase_common)
 target_compile_definitions(wordspace_tests PRIVATE WORDS_FILE="${PROJECT_SOURCE_DIR}/wordspace/config/words.bin")
 add_test(NAME wordspace_tests COMMAND wordspace_tests)
+
+# The SPZ files and the order of the splats, without a window.
+add_executable(splat_tests splat_tests.cpp)
+target_include_directories(splat_tests PRIVATE ${PROJECT_SOURCE_DIR}/splat)
+target_link_libraries(splat_tests PRIVATE showcase_common ZLIB::ZLIB)
+target_compile_definitions(splat_tests PRIVATE SAMPLE_FILE="${PROJECT_SOURCE_DIR}/splat/config/sample.spz")
+add_test(NAME splat_tests COMMAND splat_tests)
+
+add_executable(splat_train_tests splat_train_tests.cpp)
+target_link_libraries(splat_train_tests PRIVATE splat_headless)
+add_test(NAME splat_train_tests COMMAND splat_train_tests)
+set_tests_properties(splat_train_tests PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # The shapes, places and thickness of the clouds, without a window.
 add_executable(cloud_tests cloud_tests.cpp)
@@ -49,6 +61,14 @@ plr_add_render_test(pathtracer-preview APP pathtracer FRAME 2 GOLDEN_DIR ${golde
 # Frame 400: the clusters have settled and all colours have arrived.
 plr_add_render_test(wordspace APP wordspace FRAME 400 GOLDEN_DIR ${golden}
     ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+plr_add_render_test(splat APP splat FRAME 3 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=high TIMEOUT 300)
+# Without reflections, which are left out where there are no compute shaders. The fragment run below
+# draws the same, sorted on the CPU instead of the GPU.
+plr_add_render_test(splat-low APP splat FRAME 3 GOLDEN_DIR ${golden}
+    ENVIRONMENT PLR_QUALITY=low TIMEOUT 300)
+plr_add_render_test(splat-fragment APP splat FRAME 3 GOLDEN_DIR ${golden}
+    REFERENCE splat-low ENVIRONMENT PLR_NO_COMPUTE=1 PLR_QUALITY=low TIMEOUT 300)
 
 # The same pictures without compute shaders, the way the web demos draw them on WebGL 2.
 foreach(run smoke2d:300:low cloud:3:high pathtracer:40:medium)

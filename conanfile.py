@@ -16,6 +16,7 @@ class Showcases(ConanFile):
         self.requires("nlohmann_json/3.11.3")
         self.requires("imgui/1.92.7-docking")
         self.requires("stb/cci.20240531")
+        self.requires("zlib/1.3.1") # splat: SPZ files are compressed with gzip
         if self.settings.os != "Emscripten":
             # Desktop only: window/context, GL loader and the runtime shader compiler. The web build
             # uses emscripten's GLFW port and WGSL produced at build time.

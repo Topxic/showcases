@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "step.glsl"
+
+// Writes a pair of tile and Gaussian for every tile that a Gaussian touches, from front to back.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 1) readonly buffer Ellipses { vec4 ellipses[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Order { uint order[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Offsets { uint offsets[]; };
+layout(std430, set = 0, binding = 4) buffer Tiles { uint tiles[]; };   // of the pairs: what they are sorted by
+layout(std430, set = 0, binding = 5) buffer Pairs { uint pairs[]; };
+layout(std430, set = 0, binding = 6) buffer Owners { uint owners[]; }; // the Gaussian of each pair
+layout(std430, set = 0, binding = 7) buffer Starts { uvec2 starts[]; }; // of each Gaussian: first pair, how many
+
+void main() {
+    uint rank = gl_GlobalInvocationID.x;
+    if (rank >= uint(order.length())) return;
+    uint i = order[rank], first = offsets[rank], end = first;
+    vec4 e = ellipses[3u * i];
+    if (e.z >= 0.0) {
+        ivec4 t = tilesOf(e.xy, e.zw);
+        for (int y = t.y; y <= t.w; y++)
+            for (int x = t.x; x <= t.z; x++) {
+                if (end >= uint(step_.splats.w)) break; // the buffers are full: the farthest are left out
+                tiles[end] = uint(y * step_.size.z + x);
+                pairs[end] = end;
+                owners[end] = i;
+                end++;
+            }
+    }
+    starts[i] = uvec2(first, end - first);
+}
