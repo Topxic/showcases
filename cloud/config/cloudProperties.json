@@ -9,7 +9,7 @@
         "type": "float"
     },
     {
-        "default": 0.4,
+        "default": 0.25,
         "max": 1.0,
         "min": 0.0,
         "name": "border",
@@ -18,7 +18,7 @@
         "type": "float"
     },
     {
-        "default": 0.6,
+        "default": 0.3,
         "max": 1.0,
         "min": -1.0,
         "name": "henyeyGreen_G",
@@ -36,7 +36,7 @@
         "type": "float"
     },
     {
-        "default": 100.0,
+        "default": 70.0,
         "max": 200.0,
         "min": 1.0,
         "name": "raymarchMaxDist",

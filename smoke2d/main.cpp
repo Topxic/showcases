@@ -1,6 +1,7 @@
 // 2D grid-based smoke simulation: the 3D solver (../smoke3d) with the z axis removed, rendered as
 // a full-screen quad. Same pass structure, ping-pong bind groups and dynamic-offset iterations.
 #include "FragmentSolver.h"
+#include "Level.h"
 #include "Panels.h"
 
 #include "plr/core/PropertySystem.h"
@@ -25,9 +26,10 @@ constexpr glm::uvec2 kWorkgroup{16, 16}; // 256 invocations (WebGPU default limi
 enum Binding : uint32_t {
     kParams = 0,
     kIteration = 1,
+    kObstacles = 2,
     kVelocity = 3,
     kNextVelocity = 4,
-    kObstacle = 5,
+    kPermeability = 5,
     kPressure = 6,
     kSmoke = 7,
     kNextSmoke = 8,
@@ -62,17 +64,19 @@ public:
         computeLayout_ = device.createBindGroupLayout(
             {{{kParams, T::UniformBuffer, S::Compute, false},
               {kIteration, T::UniformBuffer, S::Compute, true},
+              {kObstacles, T::UniformBuffer, S::Compute, false},
               {kVelocity, T::StorageBuffer, S::Compute, false},
               {kNextVelocity, T::StorageBuffer, S::Compute, false},
-              {kObstacle, T::StorageBuffer, S::Compute, false},
+              {kPermeability, T::StorageBuffer, S::Compute, false},
               {kPressure, T::StorageBuffer, S::Compute, false},
               {kSmoke, T::StorageBuffer, S::Compute, false},
               {kNextSmoke, T::StorageBuffer, S::Compute, false}}});
         renderLayout_ = device.createBindGroupLayout(
             {{{kParams, T::UniformBuffer, S::Fragment, false},
+              {kObstacles, T::UniformBuffer, S::Fragment, false},
               {kVelocity, T::ReadOnlyStorageBuffer, S::Fragment, false},
               {kNextVelocity, T::ReadOnlyStorageBuffer, S::Fragment, false},
-              {kObstacle, T::ReadOnlyStorageBuffer, S::Fragment, false},
+              {kPermeability, T::ReadOnlyStorageBuffer, S::Fragment, false},
               {kPressure, T::ReadOnlyStorageBuffer, S::Fragment, false},
               {kSmoke, T::ReadOnlyStorageBuffer, S::Fragment, false},
               {kNextSmoke, T::ReadOnlyStorageBuffer, S::Fragment, false}}});
@@ -100,16 +104,21 @@ public:
 
     void onGui() override {
         showcase::performancePanel(dt_, quality_);
-        ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 430});
-        const glm::uvec2 size = ui::sceneViewport("Scene", *color_);
+        levelPanel({10, 170}, {310, 500});
+        ui::propertyPanel("Smoke", properties_, {10, 170}, {310, 500});
+        const glm::uvec2 size = ui::beginSceneViewport("Scene", *color_);
         if (size.x > 0 && size.y > 0) {
             pendingViewport_ = quality_.renderSize(size);
             placePicture(size);
+            pointAtObstacles();
         }
+        ui::endSceneViewport();
     }
 
-    void onUpdate(float dt, const platform::InputState&) override {
+    void onUpdate(float dt, const platform::InputState& input) override {
         dt_ = dt;
+        dragWithFinger({input.touchDragX(), input.touchDragY()});
+        level::step(obstacles_, properties_.get<float>("simDeltaTime"), held_, heldAt_);
         retired_.clear(); // ImGui has finished with last frame's textures
 
         if (fragmentSolver_) {
@@ -191,15 +200,110 @@ public:
     }
 
 private:
-    /// The grid is wide. On a phone held upright it stands upright too, with the smoke rising from the
-    /// bottom. There it also keeps its shape, and it does not turn when the open settings leave a
-    /// scene of another shape.
+    /// The choice of the level, at the top of the panel "Smoke".
+    void levelPanel(glm::vec2 pos, glm::vec2 size) {
+        if (ui::beginPanel("Smoke", pos, size)) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Level");
+            for (size_t i = 0; i < level::levels().size(); ++i) {
+                ImGui::SameLine();
+                if (ImGui::RadioButton(level::levels()[i].name, level_ == i)) startLevel(i);
+            }
+            if (ImGui::Button("Put obstacles back")) placeObstacles();
+            ImGui::Separator();
+        }
+        ui::endPanel();
+    }
+
+    void startLevel(size_t i) {
+        level_ = i;
+        placeObstacles();
+        properties_.set<bool>("reset", true);
+    }
+
+    void placeObstacles() {
+        obstacles_ = level::levels()[level_].obstacles;
+        held_ = -1;
+    }
+
+    /// Where a position on the screen is in the level: the picture in display.glsl the other way round.
+    glm::vec2 levelPosition(glm::vec2 screen) const {
+        const glm::vec2 inPicture = ((screen - sceneMin_) / sceneSize_ - 0.5f) / pictureSize_;
+        const glm::vec2 at = upright_ ? glm::vec2(-inPicture.y, inPicture.x) : inPicture;
+        return at * glm::vec2(res_.x, res_.y) * (512.f / float(res_.y));
+    }
+
+    /// Highlights the obstacle under the pointer and moves it with the left button. A finger only
+    /// points here when it goes down; dragWithFinger does the rest. Call right after the scene image.
+    void pointAtObstacles() {
+        const ImVec2 min = ImGui::GetItemRectMin(), size = ImGui::GetItemRectSize();
+        sceneMin_ = {min.x, min.y};
+        sceneSize_ = {size.x, size.y};
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool touch = io.MouseSource == ImGuiMouseSource_TouchScreen;
+        int hovered = -1;
+        if (ImGui::IsMousePosValid() && !showcase::deterministicRun()) {
+            const glm::vec2 pointer{io.MousePos.x, io.MousePos.y};
+            if (!mouseDrag_ && ImGui::IsWindowHovered()) {
+                const float margin = touch ? 22.f : 4.f; // pixels
+                hovered = level::find(obstacles_, levelPosition(pointer),
+                                      margin * glm::length(levelPosition({1, 0}) - levelPosition({0, 0})));
+            }
+            if (touch) { // a finger went down
+                held_ = -1;
+                touched_ = hovered;
+                fingerAt_ = pointer;
+            } else if (mouseDrag_ || hovered >= 0) {
+                // A button over the scene, else ImGui would drag the scene window.
+                ImGui::SetCursorScreenPos(min);
+                ImGui::InvisibleButton("obstacle", size);
+                if (ImGui::IsItemActivated()) hold(hovered, pointer);
+                mouseDrag_ = ImGui::IsItemActive() && held_ >= 0;
+                if (mouseDrag_) dragTo(pointer);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+        }
+        if (!touch) {
+            touched_ = -1;
+            if (!mouseDrag_) held_ = -1;
+        }
+        for (size_t i = 0; i < obstacles_.size(); ++i) {
+            const bool on = int(i) == held_ || (held_ < 0 && int(i) == hovered);
+            float& highlight = obstacles_[i].highlight;
+            highlight = glm::mix(highlight, on ? 1.f : 0.f, 1.f - std::exp(-12.f * dt_));
+        }
+    }
+
+    /// The finger that went down on an obstacle moves it. `drag` is its movement in this frame.
+    void dragWithFinger(glm::vec2 drag) {
+        if (touched_ < 0) return;
+        fingerIdle_ = drag == glm::vec2(0) ? fingerIdle_ + dt_ : 0;
+        if (drag != glm::vec2(0)) {
+            if (held_ < 0) hold(touched_, fingerAt_);
+            fingerAt_ += drag;
+            dragTo(fingerAt_);
+        } else if (fingerIdle_ > 0.3f) {
+            held_ = -1; // lifted, or resting until the next movement
+        }
+    }
+
+    void hold(int obstacle, glm::vec2 pointer) {
+        held_ = obstacle;
+        grip_ = obstacles_[size_t(obstacle)].position - levelPosition(pointer);
+        heldAt_ = obstacles_[size_t(obstacle)].position;
+    }
+
+    void dragTo(glm::vec2 pointer) {
+        const glm::vec2 edge = 256.f * glm::vec2(float(res_.x) / float(res_.y), 1);
+        heldAt_ = glm::clamp(levelPosition(pointer) + grip_, -edge, edge);
+    }
+
+    /// The grid is wide and keeps its shape. In an upright scene it stands upright too, with the smoke
+    /// rising from the bottom. On a phone it does not turn when the open settings leave a scene of
+    /// another shape.
     void placePicture(glm::vec2 scene) {
-        const bool compact = ui::compact();
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
-        upright_ = compact ? screen.y > screen.x : scene.y > scene.x;
-        pictureSize_ = glm::vec2(1);
-        if (!compact) return;
+        upright_ = ui::compact() ? screen.y > screen.x : scene.y > scene.x;
         const float grid = upright_ ? float(res_.y) / res_.x : float(res_.x) / res_.y;
         const float ratio = scene.x / scene.y / grid;
         pictureSize_ = ratio > 1 ? glm::vec2(1 / ratio, 1) : glm::vec2(1, ratio);
@@ -220,6 +324,11 @@ private:
         iterationStride_ = rhi::alignUp(16, device_->limits().minUniformBufferOffsetAlignment);
         paramsBuffer_ = device_->createBuffer(
             {paramsBlock_.alignedSize(), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "params"});
+
+        obstaclesBuffer_ = device_->createBuffer(
+            {sizeof(level::Block), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "obstacles"});
+        placeObstacles();
+        ui::setSceneHint("Drag the obstacles through the smoke", "Drag the obstacles through the smoke");
 
         resizeViewport({1024, 576});
         buildGrid(clampedResolution(properties_.get<glm::ivec3>("gridResolution")));
@@ -259,10 +368,10 @@ private:
 
         if (fragmentSolver_)
             fragmentSolver_->build(glm::uvec2(res), *paramsBuffer_, paramsBlock_.alignedSize(), *iterationBuffer_,
-                                   uint32_t(iterationStride_));
+                                   uint32_t(iterationStride_), *obstaclesBuffer_, sizeof(level::Block));
         else
             createFields();
-        properties_.set<bool>("reset", true); // initialise obstacles on the first frame
+        properties_.set<bool>("reset", true); // initialise the fields on the first frame
     }
 
     /// The fields as storage buffers, and the bind groups for each combination of current and next.
@@ -276,7 +385,7 @@ private:
         };
         velocity_[0] = make(sizes.velocityFloats, 0.f, "velocity A");
         velocity_[1] = make(sizes.velocityFloats, 0.f, "velocity B");
-        obstacle_ = make(sizes.scalarFloats, 1.f, "obstacle");
+        permeability_ = make(sizes.scalarFloats, 1.f, "permeability");
         pressure_ = make(sizes.scalarFloats, 1.f, "pressure");
         smoke_buf_[0] = make(sizes.scalarFloats, 1.f, "smoke A");
         smoke_buf_[1] = make(sizes.scalarFloats, 1.f, "smoke B");
@@ -287,7 +396,7 @@ private:
                 const std::vector<rhi::BindGroupEntry> storage = {
                     {kVelocity, velocity_[v].get(), 0, 0},
                     {kNextVelocity, velocity_[v ^ 1].get(), 0, 0},
-                    {kObstacle, obstacle_.get(), 0, 0},
+                    {kPermeability, permeability_.get(), 0, 0},
                     {kPressure, pressure_.get(), 0, 0},
                     {kSmoke, smoke_buf_[s].get(), 0, 0},
                     {kNextSmoke, smoke_buf_[s ^ 1].get(), 0, 0},
@@ -295,13 +404,15 @@ private:
                 rhi::BindGroupDesc compute;
                 compute.layout = computeLayout_.get();
                 compute.entries = {{kParams, paramsBuffer_.get(), 0, paramsSize},
-                                   {kIteration, iterationBuffer_.get(), 0, 16}};
+                                   {kIteration, iterationBuffer_.get(), 0, 16},
+                                   {kObstacles, obstaclesBuffer_.get(), 0, sizeof(level::Block)}};
                 compute.entries.insert(compute.entries.end(), storage.begin(), storage.end());
                 computeGroups_[v][s] = device_->createBindGroup(compute);
 
                 rhi::BindGroupDesc render;
                 render.layout = renderLayout_.get();
-                render.entries = {{kParams, paramsBuffer_.get(), 0, paramsSize}};
+                render.entries = {{kParams, paramsBuffer_.get(), 0, paramsSize},
+                                  {kObstacles, obstaclesBuffer_.get(), 0, sizeof(level::Block)}};
                 render.entries.insert(render.entries.end(), storage.begin(), storage.end());
                 renderGroups_[v][s] = device_->createBindGroup(render);
             }
@@ -316,6 +427,8 @@ private:
         sent.add({"pictureSize", pictureSize_, pictureSize_, {}, {}});
         for (const auto& problem : sent.writeToBlock(paramsBlock_, block)) warnOnce(problem);
         device_->writeBuffer(*paramsBuffer_, 0, block);
+        const level::Block obstacles = level::shaderBlock(obstacles_);
+        device_->writeBuffer(*obstaclesBuffer_, 0, std::as_bytes(std::span(&obstacles, 1)));
         if (properties_.get<bool>("reset")) properties_.set<bool>("reset", false); // button
     }
 
@@ -350,8 +463,8 @@ private:
     std::unique_ptr<FragmentSolver> fragmentSolver_; // instead of the compute pipelines and buffers
 
     glm::ivec3 res_{0};
-    std::unique_ptr<rhi::Buffer> velocity_[2], smoke_buf_[2], obstacle_, pressure_;
-    std::unique_ptr<rhi::Buffer> paramsBuffer_, iterationBuffer_;
+    std::unique_ptr<rhi::Buffer> velocity_[2], smoke_buf_[2], permeability_, pressure_;
+    std::unique_ptr<rhi::Buffer> paramsBuffer_, iterationBuffer_, obstaclesBuffer_;
     std::unique_ptr<rhi::BindGroup> computeGroups_[2][2], renderGroups_[2][2];
     int vel_ = 0, smoke_ = 0;
 
@@ -360,6 +473,17 @@ private:
     glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
     bool upright_ = false;
     glm::vec2 pictureSize_{1};
+    glm::vec2 sceneMin_{0}, sceneSize_{1}; // the scene image on the screen
+
+    size_t level_ = 0;
+    std::vector<level::Obstacle> obstacles_;
+    int held_ = -1;             // the obstacle that is being moved, or -1
+    glm::vec2 heldAt_{0};       // where it is to be
+    glm::vec2 grip_{0};         // from the pointer to its centre
+    bool mouseDrag_ = false;
+    int touched_ = -1;          // the obstacle on which the finger went down, or -1
+    glm::vec2 fingerAt_{0};     // pixels
+    float fingerIdle_ = 0;      // seconds since the finger moved
     float dt_ = 0;
     std::string lastWarning_;
 };

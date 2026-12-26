@@ -24,6 +24,11 @@ vec2 advectedVelocity(ivec2 id) {
 }
 
 float advectedSmoke(ivec2 id) {
+    // Obstacles take on the smoke around them. If they were empty, they would wipe out what they touch.
+    if (loadField(id.x, id.y, S_FIELD) == 0.0)
+        return 0.25 * (loadField(id.x - 1, id.y, M_FIELD) + loadField(id.x + 1, id.y, M_FIELD)
+                       + loadField(id.x, id.y - 1, M_FIELD) + loadField(id.x, id.y + 1, M_FIELD));
+
     float h = gridSpacing;
     float h2 = 0.5 * h;
 
@@ -32,8 +37,8 @@ float advectedSmoke(ivec2 id) {
     float v1 = loadField(id.x, id.y, V_FIELD);
     float v2 = loadField(id.x, id.y + 1, V_FIELD);
 
-    float u = u1 + 0.5 * u2;
-    float v = v1 + 0.5 * v2;
+    float u = 0.5 * (u1 + u2);
+    float v = 0.5 * (v1 + v2);
     float x = float(id.x) * h + h2 - simDeltaTime * u;
     float y = float(id.y) * h + h2 - simDeltaTime * v;
     return sampleField(x, y, M_FIELD);

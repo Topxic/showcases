@@ -1,0 +1,38 @@
+[
+    {
+        "default": 34,
+        "max": 40.0,
+        "min": 1.0,
+        "name": "cloudCount",
+        "label": "Clouds",
+        "role": "default",
+        "type": "int"
+    },
+    {
+        "default": 1.0,
+        "max": 1.4,
+        "min": 0.5,
+        "name": "cloudSize",
+        "label": "Size",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 1.0,
+        "max": 1.5,
+        "min": 0.0,
+        "name": "thicknessVariation",
+        "label": "Thick and thin",
+        "role": "default",
+        "type": "float"
+    },
+    {
+        "default": 5,
+        "max": 1000.0,
+        "min": 1.0,
+        "name": "arrangement",
+        "label": "Arrangement",
+        "role": "default",
+        "type": "int"
+    }
+]
