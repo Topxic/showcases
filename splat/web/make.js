@@ -11,7 +11,7 @@ const { Module } = globalThis;
 const QUALITY = {
   low: { frames: 80, cameraSize: 1280, trainSize: 640, gaussians: 60_000, steps: 3000, degree: 1, half: 0.5 },
   medium: { frames: 100, cameraSize: 1280, trainSize: 800, gaussians: 120_000, steps: 5000, degree: 2, half: 0.5 },
-  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2, half: 0.5 },
+  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2, half: 0.7 },
 };
 // Safari does not say how much memory there is, and each worker needs a lot.
 const WORKERS = phone ? Math.min(navigator.deviceMemory >= 6 ? 4 : 2, defaultWorkers()) : defaultWorkers();
