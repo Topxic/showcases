@@ -1,6 +1,6 @@
 [
     {
-        "default": 0.1,
+        "default": 0.5,
         "max": 2.0,
         "min": 0.0,
         "name": "ambientIntensity",
@@ -10,8 +10,8 @@
     },
     {
         "default": [
-            0.490196,
-            0.582619,
+            0.62,
+            0.76,
             1.0
         ],
         "max": 1.0,
@@ -22,7 +22,7 @@
         "type": "vec3"
     },
     {
-        "default": 50.0,
+        "default": 25.0,
         "max": 50.0,
         "min": 0.0,
         "name": "pointLightIntensity",
@@ -66,8 +66,8 @@
         "type": "bool"
     },
     {
-        "default": 5.0,
-        "max": 5.0,
+        "default": 28.0,
+        "max": 60.0,
         "min": 0.0,
         "name": "directionalLightIntensity",
         "label": "Sun",
@@ -76,9 +76,9 @@
     },
     {
         "default": [
-            0.808824,
-            0.910035,
-            1.0
+            1.0,
+            0.95,
+            0.87
         ],
         "max": 1.0,
         "min": 0.0,
@@ -88,7 +88,7 @@
         "type": "vec3"
     },
     {
-        "default": 1.711,
+        "default": 110.0,
         "max": 360.0,
         "min": 0.0,
         "name": "directionalLightAzimuth",
@@ -97,7 +97,7 @@
         "type": "float"
     },
     {
-        "default": 10.684,
+        "default": 32.0,
         "max": 90.0,
         "min": -90.0,
         "name": "directionalLightPitch",

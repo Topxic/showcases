@@ -16,6 +16,12 @@ target_link_libraries(wordspace_tests PRIVATE showcase_common)
 target_compile_definitions(wordspace_tests PRIVATE WORDS_FILE="${PROJECT_SOURCE_DIR}/wordspace/config/words.bin")
 add_test(NAME wordspace_tests COMMAND wordspace_tests)
 
+# The shapes, places and thickness of the clouds, without a window.
+add_executable(cloud_tests cloud_tests.cpp)
+target_include_directories(cloud_tests PRIVATE ${PROJECT_SOURCE_DIR}/cloud)
+target_link_libraries(cloud_tests PRIVATE showcase_common)
+add_test(NAME cloud_tests COMMAND cloud_tests)
+
 # Frame numbers: enough solver steps to exercise every pass, two full tile cycles of the path
 # tracer (one tile per frame), while a run stays under ~20 s on a software renderer. The fixed frame time
 # (PLR_FIXED_DT) makes animation and simulation deterministic. The quality is fixed too, else the
