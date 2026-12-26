@@ -44,7 +44,8 @@ struct Cloud {
 
 namespace detail {
 
-/// The same numbers on every platform, unlike the distributions of the standard library.
+/// The same numbers on every platform, unlike the distributions of the standard library. Draw at most one
+/// number per function call: compilers evaluate arguments in different orders.
 class Random {
 public:
     explicit Random(uint32_t seed) : engine_(seed) {}
@@ -88,10 +89,11 @@ inline void addRow(Cloud& c, Random& random, int count, float length, float widt
 inline Cloud makeCloud(Kind kind, float size, Random& random) {
     Cloud c;
     c.kind = kind;
+    float length = 0, width = 0, height = 0;
     switch (kind) {
     case Kind::Heap: { // a broad foot with towers of different heights on it
-        const float length = random(2.1f, 3.2f), width = random(1.25f, 1.95f);
-        addRow(c, random, 4, length, width, random(0.6f, 0.9f));
+        length = random(2.1f, 3.2f), width = random(1.25f, 1.95f), height = random(0.6f, 0.9f);
+        addRow(c, random, 4, length, width, height);
         const int towers = 2 + int(random(0.f, 2.99f));
         for (int i = 0; i < towers; ++i) {
             const float r = random(0.55f, 1.05f);
@@ -102,15 +104,18 @@ inline Cloud makeCloud(Kind kind, float size, Random& random) {
         break;
     }
     case Kind::Puff: // small and round to oval
-        addRow(c, random, 2 + int(random(0.f, 1.99f)), random(0.85f, 1.55f), random(0.55f, 1.f), random(0.4f, 0.7f));
+        height = random(0.4f, 0.7f), width = random(0.55f, 1.f), length = random(0.85f, 1.55f);
+        addRow(c, random, 2 + int(random(0.f, 1.99f)), length, width, height);
         c.thickness = random(0.35f, 0.9f);
         break;
     case Kind::Bank: // long and low
-        addRow(c, random, 6, random(3.9f, 5.9f), random(1.f, 1.7f), random(0.4f, 0.6f));
+        height = random(0.4f, 0.6f), width = random(1.f, 1.7f), length = random(3.9f, 5.9f);
+        addRow(c, random, 6, length, width, height);
         c.thickness = random(0.45f, 0.8f);
         break;
     case Kind::Veil: // high, flat and almost transparent
-        addRow(c, random, 4, random(3.1f, 5.f), random(0.85f, 1.55f), random(0.22f, 0.34f));
+        height = random(0.22f, 0.34f), width = random(0.85f, 1.55f), length = random(3.1f, 5.f);
+        addRow(c, random, 4, length, width, height);
         c.thickness = random(0.12f, 0.25f);
         break;
     }

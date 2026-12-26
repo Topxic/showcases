@@ -43,6 +43,8 @@ void arrangement() {
     const auto a = makeClouds({5}), b = makeClouds({5}), other = makeClouds({6});
     CHECK(a[3].position == b[3].position);
     CHECK(a[3].position != other[3].position);
+    // The same on every compiler, so the first view on the web is the one chosen here.
+    CHECK(std::abs(a[33].position.x - 21.3168f) < 1e-3f && std::abs(a[33].thickness - 0.7842f) < 1e-3f);
     // One more cloud leaves the others where they are.
     const auto more = makeClouds({5, Settings{}.count + 1});
     for (size_t i = 0; i < a.size(); ++i) CHECK(a[i].position == more[i].position);
