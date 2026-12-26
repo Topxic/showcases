@@ -110,13 +110,15 @@ public:
         if (size.x > 0 && size.y > 0) {
             pendingViewport_ = quality_.renderSize(size);
             placePicture(size);
+            pointAtObstacles();
         }
         ui::endSceneViewport();
     }
 
-    void onUpdate(float dt, const platform::InputState&) override {
+    void onUpdate(float dt, const platform::InputState& input) override {
         dt_ = dt;
-        level::step(obstacles_, properties_.get<float>("simDeltaTime"), -1, {});
+        dragWithFinger({input.touchDragX(), input.touchDragY()});
+        level::step(obstacles_, properties_.get<float>("simDeltaTime"), held_, heldAt_);
         retired_.clear(); // ImGui has finished with last frame's textures
 
         if (fragmentSolver_) {
@@ -221,6 +223,79 @@ private:
 
     void placeObstacles() {
         obstacles_ = level::levels()[level_].obstacles;
+        held_ = -1;
+    }
+
+    /// Where a position on the screen is in the level: the picture in display.glsl the other way round.
+    glm::vec2 levelPosition(glm::vec2 screen) const {
+        const glm::vec2 inPicture = ((screen - sceneMin_) / sceneSize_ - 0.5f) / pictureSize_;
+        const glm::vec2 at = upright_ ? glm::vec2(-inPicture.y, inPicture.x) : inPicture;
+        return at * glm::vec2(res_.x, res_.y) * (512.f / float(res_.y));
+    }
+
+    /// Highlights the obstacle under the pointer and moves it with the left button. A finger only
+    /// points here when it goes down; dragWithFinger does the rest. Call right after the scene image.
+    void pointAtObstacles() {
+        const ImVec2 min = ImGui::GetItemRectMin(), size = ImGui::GetItemRectSize();
+        sceneMin_ = {min.x, min.y};
+        sceneSize_ = {size.x, size.y};
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool touch = io.MouseSource == ImGuiMouseSource_TouchScreen;
+        int hovered = -1;
+        if (ImGui::IsMousePosValid() && !showcase::deterministicRun()) {
+            const glm::vec2 pointer{io.MousePos.x, io.MousePos.y};
+            if (!mouseDrag_ && ImGui::IsWindowHovered()) {
+                const float margin = touch ? 22.f : 4.f; // pixels
+                hovered = level::find(obstacles_, levelPosition(pointer),
+                                      margin * glm::length(levelPosition({1, 0}) - levelPosition({0, 0})));
+            }
+            if (touch) { // a finger went down
+                held_ = -1;
+                touched_ = hovered;
+                fingerAt_ = pointer;
+            } else if (mouseDrag_ || hovered >= 0) {
+                // A button over the scene, else ImGui would drag the scene window.
+                ImGui::SetCursorScreenPos(min);
+                ImGui::InvisibleButton("obstacle", size);
+                if (ImGui::IsItemActivated()) hold(hovered, pointer);
+                mouseDrag_ = ImGui::IsItemActive() && held_ >= 0;
+                if (mouseDrag_) dragTo(pointer);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+        }
+        if (!touch) {
+            touched_ = -1;
+            if (!mouseDrag_) held_ = -1;
+        }
+        for (size_t i = 0; i < obstacles_.size(); ++i) {
+            const bool on = int(i) == held_ || (held_ < 0 && int(i) == hovered);
+            float& highlight = obstacles_[i].highlight;
+            highlight = glm::mix(highlight, on ? 1.f : 0.f, 1.f - std::exp(-12.f * dt_));
+        }
+    }
+
+    /// The finger that went down on an obstacle moves it. `drag` is its movement in this frame.
+    void dragWithFinger(glm::vec2 drag) {
+        if (touched_ < 0) return;
+        fingerIdle_ = drag == glm::vec2(0) ? fingerIdle_ + dt_ : 0;
+        if (drag != glm::vec2(0)) {
+            if (held_ < 0) hold(touched_, fingerAt_);
+            fingerAt_ += drag;
+            dragTo(fingerAt_);
+        } else if (fingerIdle_ > 0.3f) {
+            held_ = -1; // lifted, or resting until the next movement
+        }
+    }
+
+    void hold(int obstacle, glm::vec2 pointer) {
+        held_ = obstacle;
+        grip_ = obstacles_[size_t(obstacle)].position - levelPosition(pointer);
+        heldAt_ = obstacles_[size_t(obstacle)].position;
+    }
+
+    void dragTo(glm::vec2 pointer) {
+        const glm::vec2 edge = 256.f * glm::vec2(float(res_.x) / float(res_.y), 1);
+        heldAt_ = glm::clamp(levelPosition(pointer) + grip_, -edge, edge);
     }
 
     /// The grid is wide and keeps its shape. In an upright scene it stands upright too, with the smoke
@@ -253,6 +328,7 @@ private:
         obstaclesBuffer_ = device_->createBuffer(
             {sizeof(level::Block), rhi::BufferUsage::Uniform | rhi::BufferUsage::CopyDst, "obstacles"});
         placeObstacles();
+        ui::setSceneHint("Drag the obstacles through the smoke", "Drag the obstacles through the smoke");
 
         resizeViewport({1024, 576});
         buildGrid(clampedResolution(properties_.get<glm::ivec3>("gridResolution")));
@@ -397,9 +473,17 @@ private:
     glm::uvec2 viewport_{1, 1}, pendingViewport_{1, 1};
     bool upright_ = false;
     glm::vec2 pictureSize_{1};
+    glm::vec2 sceneMin_{0}, sceneSize_{1}; // the scene image on the screen
 
     size_t level_ = 0;
     std::vector<level::Obstacle> obstacles_;
+    int held_ = -1;             // the obstacle that is being moved, or -1
+    glm::vec2 heldAt_{0};       // where it is to be
+    glm::vec2 grip_{0};         // from the pointer to its centre
+    bool mouseDrag_ = false;
+    int touched_ = -1;          // the obstacle on which the finger went down, or -1
+    glm::vec2 fingerAt_{0};     // pixels
+    float fingerIdle_ = 0;      // seconds since the finger moved
     float dt_ = 0;
     std::string lastWarning_;
 };
