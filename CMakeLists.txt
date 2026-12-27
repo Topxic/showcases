@@ -104,7 +104,8 @@ if(TARGET splat)
     if(EMSCRIPTEN)
         target_link_options(splat PRIVATE "SHELL:-sEXPORTED_RUNTIME_METHODS=ccall,FS,HEAPU8"
             "SHELL:-sEXPORTED_FUNCTIONS=_main,_malloc,_free")
-        # splat.make/: the page's part of making a splat, with COLMAP at the version that package-lock.json pins.
+        # splat.make/: the page's part of making a splat, with COLMAP and a video decoder at the versions that
+        # package-lock.json pins.
         find_program(NPM npm REQUIRED)
         set(web ${CMAKE_CURRENT_SOURCE_DIR}/splat/web)
         set(packages ${CMAKE_CURRENT_BINARY_DIR}/splat-packages)
@@ -124,8 +125,13 @@ if(TARGET splat)
             COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/dist ${make_dir}/colmap/dist
             COMMAND ${CMAKE_COMMAND} -E copy_directory ${colmap}/wasm ${make_dir}/colmap/wasm
             COMMAND ${CMAKE_COMMAND} -E copy ${colmap}/LICENSE ${colmap}/THIRD_PARTY_NOTICES.md ${make_dir}/colmap
+            COMMAND ${CMAKE_COMMAND} -E copy ${web}/decode.js ${packages}/decode.js
+            COMMAND ${CMAKE_COMMAND} -E chdir ${packages} ${packages}/node_modules/.bin/esbuild decode.js --bundle --minify
+                --format=esm --log-level=warning --outfile=${make_dir}/decode.js
+            COMMAND ${CMAKE_COMMAND} -E copy ${packages}/node_modules/mediabunny/LICENSE ${make_dir}/LICENSE.mediabunny.txt
+            COMMAND ${CMAKE_COMMAND} -E copy ${packages}/node_modules/@hevcjs/core/LICENSE ${make_dir}/LICENSE.hevcjs.txt
             COMMAND ${CMAKE_COMMAND} -E touch ${make_dir}/copied
-            DEPENDS ${page} ${packages}/installed VERBATIM)
+            DEPENDS ${page} ${web}/decode.js ${packages}/installed VERBATIM)
         add_custom_target(splat_make DEPENDS ${make_dir}/copied)
         add_dependencies(splat splat_make)
     else()

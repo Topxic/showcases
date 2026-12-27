@@ -37,7 +37,9 @@ it is recompiled (a failed compile keeps the previous version and logs the error
 
 With WebGPU the web build of `splat` offers "Make one from your video". `splat/web/make.js` picks sharp frames, finds the
 cameras with COLMAP ([colmap-wasm](https://www.npmjs.com/package/colmap-wasm), pinned in `splat/web/package-lock.json`) and
-hands both to the trainer in the app, which shows the splat while it improves. The video stays on the device. The bundle's
+hands both to the trainer in the app, which shows the splat while it improves. The video stays on the device. If the
+browser cannot decode the video (often HEVC, which phones record), `splat/web/decode.js` does it with
+[Mediabunny](https://mediabunny.dev) and [hevc.js](https://github.com/lid-labs/hevc.js). The bundle's
 part of this is the folder `splat.make`. `?report` shows the timings, and `?frames=`, `?cameraSize=`, `?trainSize=`,
 `?gaussians=`, `?steps=`, `?degree=` and `?half=` replace numbers of the chosen quality.
 

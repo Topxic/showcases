@@ -3,6 +3,7 @@
 // example because a shader is missing from its bundle.
 // Usage: node run.mjs [build dir] [app...]   (default ../../build/web-release and the demos
 // that run on both backends; smoke3d needs minutes per frame on a software GPU)
+// Also checks that splat can read an HEVC video.
 // Writes what each demo showed to <build dir>/launch-test/<app>-<backend>-<screen>.png.
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -176,6 +177,36 @@ async function launch(browser, app, backend, screen) {
   }
 }
 
+/**
+ * Splat reads HEVC videos, as phones record them, with its own decoder if the browser has none, like this Chromium.
+ * hevc.mp4 has 1.5 s of red, then 1.5 s of blue, and sound.
+ */
+async function readHevc(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin); // there is no page, but the origin counts
+    const video = (await readFile(join(here, 'hevc.mp4'))).toString('base64');
+    const colours = await page.evaluate(async (video) => {
+      const { pickFrames } = await import('/splat.make/frames.js');
+      const bytes = Uint8Array.from(atob(video), (c) => c.charCodeAt(0));
+      const { frames } = await pickFrames(new File([bytes], 'hevc.mp4', { type: 'video/mp4' }), 4, 1280, () => {});
+      const context = document.createElement('canvas').getContext('2d');
+      const found = [];
+      for (const { data } of frames) {
+        context.drawImage(await createImageBitmap(data), 0, 0);
+        const [r, , b] = context.getImageData(9, 9, 1, 1).data;
+        found.push(r > b ? 'red' : 'blue');
+      }
+      return found.join(' ');
+    }, video);
+    return colours === 'red red blue blue' ? null : `the frames are ${colours}`;
+  } catch (e) {
+    return e.message;
+  } finally {
+    await page.close();
+  }
+}
+
 await mkdir(join(dir, 'launch-test'), { recursive: true });
 const browser = await chromium.launch({ args });
 let failed = 0;
@@ -187,6 +218,11 @@ for (const [app, backend, screen] of launches) {
   const problem = await launch(browser, app, backend, screen);
   if (problem) failed++;
   console.log(`${problem ? 'FAIL' : 'ok  '} ${app} on ${backend}, ${screen} (${((Date.now() - start) / 1000).toFixed(0)} s)${problem ? `\n    ${problem}` : ''}`);
+}
+if (apps.includes('splat')) {
+  const problem = await readHevc(browser);
+  if (problem) failed++;
+  console.log(`${problem ? 'FAIL' : 'ok  '} splat reads an HEVC video${problem ? `\n    ${problem}` : ''}`);
 }
 await browser.close();
 server.close();
