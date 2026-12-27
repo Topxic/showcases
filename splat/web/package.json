@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "colmap-wasm": "0.1.0"
+    "colmap-wasm": "0.1.0",
+    "@hevcjs/mediabunny-plugin": "0.2.0",
+    "mediabunny": "1.66.8"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
