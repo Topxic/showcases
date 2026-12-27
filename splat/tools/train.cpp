@@ -1,5 +1,6 @@
 // Trains Gaussians from the command line: photos and a COLMAP folder in, an SPZ file out.
 //   splat_train <folder> [--images images] [--out splat.spz] [--steps 7000] [--gaussians 200000] [--degree 2] [--hold 8]
+//   splat_train <folder> --evaluate splat.spz --hold 8     measures a splat made from the same folder
 // <folder> holds sparse/0 and the photos. With --hold n every n-th photo is kept back and used to measure the quality.
 #include "HiddenWindow.h"
 #include "Trainer.h"
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <sstream>
 
 using namespace splat;
 
@@ -81,6 +83,17 @@ int train(int argc, char** argv) {
     HiddenWindow window;
     plr::rhi::Device& device = window.device();
     Trainer trainer(device, SPLAT_SHADERS, scene, training);
+    if (options.contains("evaluate")) { // files, separated by commas, against the photos held back
+        std::stringstream files(options["evaluate"]);
+        for (std::string file; std::getline(files, file, ',');) {
+            const std::vector<uint8_t> bytes = readFile(file);
+            const Cloud cloud = unpack(readSpz(bytes));
+            trainer.write(cloud);
+            std::printf("%s: %zu gaussians, %.2f MB, %.2f dB\n", file.c_str(), cloud.size(), double(bytes.size()) / 1e6,
+                        average(device, trainer, held));
+        }
+        return 0;
+    }
     const auto begin = std::chrono::steady_clock::now();
     while (!trainer.finished()) {
         trainer.step();
@@ -96,9 +109,9 @@ int train(int argc, char** argv) {
         std::fflush(stdout);
     }
     trainer.read([&](Cloud cloud) {
-        const std::vector<uint8_t> file = writeSpz(pack(cloud));
+        const std::vector<uint8_t> file = writeSpz(tidy(pack(cloud)));
         std::ofstream(options["out"], std::ios::binary).write(reinterpret_cast<const char*>(file.data()), std::streamsize(file.size()));
-        std::printf("%s: %zu gaussians, %.1f MB\n", options["out"].c_str(), cloud.size(), double(file.size()) / 1e6);
+        std::printf("%s: %zu gaussians, %.1f MB\n", options["out"].c_str(), readSpz(file).size(), double(file.size()) / 1e6);
     });
     device.poll();
     return 0;

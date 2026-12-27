@@ -11,7 +11,7 @@ const { Module } = globalThis;
 const QUALITY = {
   low: { frames: 80, cameraSize: 1280, trainSize: 640, gaussians: 60_000, steps: 3000, degree: 1, half: 0.5 },
   medium: { frames: 100, cameraSize: 1280, trainSize: 800, gaussians: 120_000, steps: 5000, degree: 2, half: 0.5 },
-  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2, half: 0.5 },
+  high: { frames: 120, cameraSize: 1280, trainSize: 960, gaussians: 200_000, steps: 7000, degree: 2, half: 0.7 },
 };
 // Safari does not say how much memory there is, and each worker needs a lot.
 const WORKERS = phone ? Math.min(navigator.deviceMemory >= 6 ? 4 : 2, defaultWorkers()) : defaultWorkers();
@@ -182,6 +182,17 @@ async function partTimes() {
   return `Parts of a step in ms: ${parts.map((name, i) => `${name} ${(upTo[i] - (upTo[i - 1] ?? 0)).toFixed(1)}`).join(', ')}`;
 }
 
+/**
+ * What a visitor would lose by leaving now, or null. The browser asks before it leaves the page; the portfolio site, which
+ * shows the demo in a frame, reads `plrUnsaved` and asks before it closes the frame.
+ */
+function unsaved(what) {
+  window.plrUnsaved = what;
+}
+addEventListener('beforeunload', (e) => {
+  if (window.plrUnsaved) e.preventDefault();
+});
+
 let abort;
 async function run(file) {
   const quality = { ...QUALITY[$('select').value] };
@@ -193,6 +204,7 @@ async function run(file) {
   const begin = performance.now();
   $('.enough').hidden = $('.report').hidden = true;
   show('work');
+  unsaved('Your splat is not finished yet.');
   stage(0);
   Module._splat_pause(1);
   let lock;
@@ -220,9 +232,13 @@ async function run(file) {
       `Total: ${total.toFixed(1)} s, file ${(Module._splat_file_size() / 1e6).toFixed(2)} MB`,
     );
     if (query.has('report')) report.push(await partTimes());
-    $('.summary').textContent = `Your splat is ready. It took ${minutes(total)} and is ${(Module._splat_file_size() / 1e6).toFixed(1)} MB in size.`;
+    const mb = (bytes) => (bytes / 1e6).toFixed(1);
+    const [small, plain] = [Module._splat_file_size(), Module._splat_plain_size()];
+    $('.summary').textContent = `Your splat is ready. It took ${minutes(total)}. The file has ${mb(small)} MB instead of ${mb(plain)} MB without compression.`;
     show('done');
+    unsaved('You have not downloaded your splat.');
   } catch (e) {
+    unsaved(null);
     message = e.name === 'AbortError' ? '' : e.message;
     if (message) report.push(`Failed during "${STAGES[current]}": ${message}`);
     fail(message);
@@ -260,6 +276,7 @@ $('.download').addEventListener('click', () => {
   link.href = URL.createObjectURL(new Blob([Module.HEAPU8.slice(at, at + Module._splat_file_size())]));
   link.download = 'splat.spz';
   link.click();
+  unsaved(null);
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 });
 $('.copy').addEventListener('click', async () => {

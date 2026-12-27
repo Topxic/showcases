@@ -64,6 +64,13 @@ void main() {
     mat3 turn = rotationMatrix(rotation);
     float opacity = min(1.0 / (1.0 + exp(-numbers[at + 10u])), 0.999);
 
+    // One that nobody sees is waiting to be used elsewhere. It only wanders on.
+    if (pairs.y == 0u && opacity < 0.005) {
+        vec3 walk = turn * (size * normalNoise(i)) * step_.pull.w;
+        for (int k = 0; k < 3; k++) numbers[at + uint(k)] += 0.5 * walk[k];
+        return;
+    }
+
     float g[kMostNumbers];
     for (int k = 0; k < kMostNumbers; k++) g[k] = 0.0;
     if (pairs.y > 0u) {
